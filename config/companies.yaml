@@ -14,9 +14,13 @@
 #   pivot_date     first SOL transaction in CoinGecko. Models train on data after it
 #   announcement_forms  SEC forms matched to transaction dates for as-of (plan 5.6)
 #   balance_sheet  XBRL tags summed for EV = market cap + debt + preferred - cash.
-#                  Standard taxonomies only: items under company-specific tags go in
-#                  manual_balance_sheet with a source_url (loaded into
-#                  core.manual_balance_sheet). Digital assets are never cash.
+#                  Values are balance-sheet carrying amounts, not principal or
+#                  stated value. Standard taxonomies only: items under
+#                  company-specific tags go in manual_balance_sheet with a
+#                  source_url (loaded into core.manual_balance_sheet).
+#                  Digital assets are never cash.
+#   lst.stake_pool Sanctum SPL stake pool account; read with
+#                  scripts/probe_lst_rpc.py (rate = total_lamports / pool_token_supply)
 #   null           not verified yet
 
 version: 1
@@ -52,9 +56,13 @@ companies:
     xstock: null
     lst:
       symbol: fwdSOL
-      mint: cPQPBN7WubB3zyQDpzTK2ormx1BMdAym9xkrYUJsctm   # from onchain pool search; issuer not verified
-      coingecko_id: null                                  # not listed on CoinGecko
-      stake_pool: null                                    # verify (plan 5.4)
+      # Token metadata name "Forward Industries Staked SOL"; the FWDI 10-Q lists
+      # fwdSOL under digital assets (FWDI:FwdSOLMember). Sanctum's public LST
+      # list still labels this mint "dumSOL".
+      mint: cPQPBN7WubB3zyQDpzTK2ormx1BMdAym9xkrYUJsctm
+      coingecko_id: null   # not listed on CoinGecko
+      stake_pool: 2iZHumJq19hyCYkD3xFoZ6dbiFbJ5nqbwALMdJBYQsJa
+      stake_pool_program: SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY   # SanctumSpl
 
   - ticker: DFDV
     entity_id: defi-dev
@@ -72,7 +80,9 @@ companies:
       taxonomy: us-gaap
       currency: USD
       debt_tags: [ConvertibleDebtNoncurrent]  # carrying 121.00M (principal 126.05M)
-      preferred_tags: [RedeemableNoncontrollingInterestEquityPreferredCarryingAmount]  # 11.32M, likely the Nasdaq-listed CHAD security
+      # CHAD: Variable Rate Series C Perpetual Preferred (Nasdaq: CHAD), mezzanine
+      # equity. Carrying 11.32M; stated value 1,581,250 sh x $10 = 15.81M (10-Q 2026-09-30)
+      preferred_tags: [RedeemableNoncontrollingInterestEquityPreferredCarryingAmount]
       cash_tags: [CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents]
       # DerivativeLiabilities (225.93M) is offset by equal DerivativeAssets; not debt
     manual_balance_sheet: []
@@ -85,7 +95,8 @@ companies:
       symbol: dfdvSOL
       mint: sctmB7GPi5L2Q5G9tUSzXvhZ4YiDMEGcRov9KfArQpx
       coingecko_id: dfdv-staked-sol   # aggregated price frozen since 2026-10-19 (catalog F11)
-      stake_pool: null                # verify (plan 5.4)
+      stake_pool: pyZMBjpWsVjKANAYK5mpNbKiws2krjRPZ2N2UYCSnbP
+      stake_pool_program: SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY   # SanctumSpl
 
   - ticker: UPXI
     entity_id: upexi

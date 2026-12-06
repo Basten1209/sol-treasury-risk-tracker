@@ -48,6 +48,7 @@
 | F15 | OHLC의 timestamp는 봉의 마감 시각이다 | 12-06 00:00 일봉의 close 56.57이 `market_chart` 12-06 00:00 가격과 같다 | `day = ts − 1일`로 저장하거나 컬럼 이름을 `close_ts`로 한다 |
 | F16 | `/global`에 `fear_and_greed_index`가 있다 | `{"value": 15, "sentiment": "extreme_fear"}` | LightGBM 시장 체제 피처 후보. 현재값만 주므로 스냅샷으로 이력을 만든다 |
 | F17 | 대규모 확장 후보 | 회사 엔티티 234개. BTC 보유 기업 181, ETH 35, SOL 24 | P1 "전체 트레저리 엔티티" 범위의 근거 |
+| F18 | 온체인 토큰의 `normalized_total_supply`가 실제 mint 공급량과 다를 수 있다 | fwdSOL은 CG 3,819,167, Solana RPC mint 공급량 922,616 | LST 공급량과 환율은 RPC 값을 쓴다 |
 
 ---
 
@@ -147,8 +148,8 @@
 |---|---|---|---|
 | DFDVx | `dfdv-xstock` | `Xs2yquAgsHByNzx68WJC55WHjHBvG9JsMB7CWjTLyPy` | 사용 가능. 주요 풀 `BtTEuKWDnujPVUmYe9uhcp7sH9fq1H4enYnDbWdompX6`(Orca DFDVx/SOL, 2025-07-07 생성) |
 | HSDTx | `helius-medical-technologies-xstock` | `XsicTFC7G68d74FaYDctWggkKDgkMx8LpNoFNr81TrF` | 풀·가격 없음 |
-| dfdvSOL | `dfdv-staked-sol` | `sctmB7GPi5L2Q5G9tUSzXvhZ4YiDMEGcRov9KfArQpx` | 가격 사용 불가(F11). 시가총액 표시용 공급량 1,849,520 |
-| fwdSOL | (CG 미등록) | `cPQPBN7WubB3zyQDpzTK2ormx1BMdAym9xkrYUJsctm` | 가격 사용 불가(F11) |
+| dfdvSOL | `dfdv-staked-sol` | `sctmB7GPi5L2Q5G9tUSzXvhZ4YiDMEGcRov9KfArQpx` | 가격 사용 불가(F11). 환율은 stake pool `pyZMBjpWsVjKANAYK5mpNbKiws2krjRPZ2N2UYCSnbP`을 RPC로 읽는다(1.111012). RPC 공급량 1,961,215, CG 집계 공급량 1,849,520 |
+| fwdSOL | (CG 미등록) | `cPQPBN7WubB3zyQDpzTK2ormx1BMdAym9xkrYUJsctm` | 가격 사용 불가(F11). 환율은 stake pool `2iZHumJq19hyCYkD3xFoZ6dbiFbJ5nqbwALMdJBYQsJa`을 RPC로 읽는다(1.061580). 메타데이터 이름 "Forward Industries Staked SOL". Sanctum 공개 목록에는 dumSOL로 남아 있음 |
 | wSOL | `wrapped-solana` | `So11111111111111111111111111111111111111112` | 기준 가격 |
 
 ---

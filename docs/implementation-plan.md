@@ -151,6 +151,7 @@ Analyst 키로 엔티티·보유 차트(`days=max`)·거래내역(전체 페이�
 - SEC는 연락처가 포함된 User-Agent를 요구한다. `SEC_USER_AGENT` 환경변수로 받고 **repo에 하드코딩하지 않는다**. 요청은 초당 10회 이하로 제한한다.
 - 주식수는 분기 공시 사이에 ATM 발행·자사주 매입으로 크게 변할 수 있다. 이것이 **가장 큰 데이터 품질 위험**이며, 세 소스 간 차이를 품질 지표로 노출한다.
 - 부채도 분기 공시 사이에 전환사채 발행으로 크게 변할 수 있다. 8-K로 확인한 발행·상환은 수동 입력하고, 화면에 부채·현금 기준일을 표시한다. 2026-12-07 기준 최신 대차대조표는 FWDI만 2026-06-30(회계연도 9월 말, FY2026 10-K 미제출)이고 나머지 코어 기업은 2026-09-30이다.
+- 부채와 우선주는 대차대조표 장부가를 쓴다. 원금·표시가치와는 차이가 있다. DFDV 전환사채는 원금 $126.05M, 장부가 $121.0M이다. CHAD(Variable Rate Series C Perpetual Preferred, 나스닥 상장, 메자닌 자본)는 표시가치 $15.8M, 장부가 $11.3M이다.
 - **SEC companyfacts에는 표준 택소노미 태그만 들어 있다.** 회사가 자체 정의한 태그로 공시한 부채는 빠지므로 yfinance와의 대조가 필요하다. STKE는 IFRS·CAD로 공시하고 최신 값이 2025-12-31이라 EV를 계산하지 않는다.
 
 ### 5.4 Solana 온체인 (해커톤 필수 요건)
@@ -158,9 +159,9 @@ Analyst 키로 엔티티·보유 차트(`days=max`)·거래내역(전체 페이�
 | 데이터 | 방법 | 의미 |
 |---|---|---|
 | DAT 토큰화 주식(xStocks) | **DFDVx만 해당**(mint `Xs2yquAgsHByNzx68WJC55WHjHBvG9JsMB7CWjTLyPy`). 온체인 `/tokens/{mint}/pools`로 풀을 고르고 `/pools/{pool}/ohlcv/minute?aggregate=1&token={mint}`로 수집. 백필은 `before_timestamp`로 183일 단위 | **주말·장외 24/7 DFDV 가격** → "주말 implied mNAV"와 나스닥 종가 대비 괴리. 12/4 DFDVx $2.11 vs 종가 $2.13. 유동성이 작아(풀 reserve 합계 $47k, DEX 24시간 거래량 $4.5k) 유동성과 마지막 거래 시각을 함께 표시한다. FWDI·UPXI는 xStock이 없고 HSDTx는 풀이 없다(F10) |
-| DAT 발행 LST | **Solana RPC**: `getAccountInfo`로 stake pool 계정의 `total_lamports / pool_token_supply`를 읽는다(P1). 대상 mint는 dfdvSOL `sctmB7GPi5L2Q5G9tUSzXvhZ4YiDMEGcRov9KfArQpx`, fwdSOL `cPQPBN7WubB3zyQDpzTK2ormx1BMdAym9xkrYUJsctm` | LST/SOL 환율 상승분 = 스테이킹 수익 → 트레저리 수익률 보조 지표. CoinGecko 집계 가격은 10/19 이후 멈춰 있고 DEX 거래가 거의 없어 가격으로는 환율을 구할 수 없다(F11). **검증 필요**: 각 LST의 stake pool 주소와 프로그램(SPL Stake Pool 또는 Sanctum) |
+| DAT 발행 LST | **Solana RPC**: `getMultipleAccounts`로 stake pool 계정을 읽어 `total_lamports / pool_token_supply`를 계산한다(P1, `scripts/probe_lst_rpc.py`). 두 pool 모두 Sanctum의 `SanctumSpl` 프로그램(`SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY`)이 소유하고, SPL Stake Pool과 계정 구조가 같다(오프셋 162 `pool_mint`, 258 `total_lamports`, 266 `pool_token_supply`, u64 LE). dfdvSOL pool `pyZMBjpWsVjKANAYK5mpNbKiws2krjRPZ2N2UYCSnbP`, fwdSOL pool `2iZHumJq19hyCYkD3xFoZ6dbiFbJ5nqbwALMdJBYQsJa` | LST/SOL 환율 상승분 = 스테이킹 수익 → 트레저리 수익률 보조 지표. CoinGecko 집계 가격은 10/19 이후 멈춰 있고 DEX 거래가 거의 없어 가격으로는 환율을 구할 수 없다(F11). 2026-12-07(epoch 1107) 환율: dfdvSOL 1.111012, fwdSOL 1.061580. pool의 mint와 공급량이 mint 계정과 일치함을 확인했다. fwdSOL은 토큰 메타데이터 이름이 "Forward Industries Staked SOL"이고 FWDI 10-Q 디지털 자산 항목에 있다. Sanctum 공개 목록에는 같은 mint가 dumSOL로 남아 있다 |
 | 홀더 추이(선택) | `/tokens/{mint}/holders_chart`(기본 7일, 약 30분 간격, ISO 시각) + `/tokens/{mint}/info`의 `holders.count` 스냅샷 | 토큰화 주식 보유자 저변. DFDVx 4,510명, 상위 10명이 98.6% |
-| 직접 검증(P2) | LST stake pool 잔고와 공시 보유량 비교 | 공시 보유량의 일부를 온체인에서 교차 확인 |
+| 직접 검증(P2) | LST stake pool 잔고와 공시 보유량 비교 | 공시 보유량의 일부를 온체인에서 교차 확인. 12/7 기준 dfdvSOL pool 2,178,934 SOL(DFDV 보유 2,600,948 SOL), fwdSOL pool 979,431 SOL(FWDI 보유 8,727,694 SOL). pool에는 외부 예치도 섞여 있어 하한이 아니라 참고값이다 |
 
 온체인 응답의 숫자는 문자열이고(F13), OHLCV는 내림차순·Unix 초 단위다(F12).
 
@@ -215,6 +216,7 @@ Analyst 키로 엔티티·보유 차트(`days=max`)·거래내역(전체 페이�
 | `core.coin_prices` | PK `(coin_id, series, source_ts)` | USD 가격, 수집 시각, 원본 ID. `series`로 실시간 스냅샷·5분·시간·일 단위 종합가격을 구분. 시총·24시간 거래량은 제공 시 저장 |
 | `core.coin_ohlc_daily` | PK `(coin_id, day)` | `open`, `high`, `low`, `close`. API ts는 봉 마감 시각이므로 `day = ts − 1일`(F15) |
 | `core.onchain_ohlcv` | PK `(network, pool_address, token_mint, timeframe, ts)` | `o`, `h`, `l`, `c`, `volume_usd`, `token_mint` |
+| `core.lst_exchange_rates` (P1) | PK `(lst_mint, slot)` | `stake_pool`, `epoch`, `total_lamports`, `pool_token_supply`, `rate`, `observed_at`, `raw_id` |
 | `mart.features_daily` | PK `(entity_id, session_date)` | §7의 모든 지표 + 품질 플래그 |
 | `mart.risk_daily` | PK `(entity_id, session_date)` | 구성요소 점수, 종합 점수, 가중치 버전 |
 | `ml.cov_forecasts` | UNIQUE `(origin, variable, horizon, model_ver)` | `q05…q95` |
