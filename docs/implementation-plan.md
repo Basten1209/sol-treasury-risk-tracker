@@ -205,14 +205,15 @@ Analyst 키로 엔티티·보유 차트(`days=max`)·거래내역(전체 페이�
 
 | 스키마.테이블 | 기본 키 / 제약 | 핵심 컬럼 |
 |---|---|---|
-| `core.companies` | PK `entity_id`; UNIQUE `ticker` | `cik`, `exchange`, `country`, `pivot_date`, `xstock_mint`, `lst_mint`, `cohort`(core/display/case) |
+| `core.companies` | PK `entity_id`; UNIQUE `ticker`, `cg_symbol` | `cik`, `exchange`, `country`, `figi`, `fiscal_year_end`, `pivot_date`, `xstock_mint`, `xstock_pool`, `lst_mint`, `lst_stake_pool`, `cohort`(core/case/display/optional), `config`(YAML 항목 전체 JSONB). `datrisk load-companies`가 `config/companies.yaml`에서 적재 |
+| `core.treasury_company_snapshots` | PK `(coin_id, cg_symbol, fetched_at)` | `/companies/public_treasury/{coin}`의 기업별 보유량·원가·현재 가치. 표시 전용 기업도 포함하므로 `core.companies`를 참조하지 않는다 |
 | `core.treasury_transactions` | PK `(entity_id, coin_id, tx_date, holding_balance)` | `type`(buy/sell), `holding_net_change`, `unattributed_change`(잔고 변화 − 순변화, F6), `value_usd NULL`, `avg_entry_usd NULL`, `source_url`, `announced_date`, `announced_date_source`, `available_at`, `raw_id` |
 | `core.treasury_snapshots` | PK `(entity_id, coin_id, fetched_at)` | `amount`, `amount_per_share`, `cg_m_nav NULL`(참고용, F1), `cg_nav_per_share`, `avg_entry_usd NULL`, `current_value_usd`, `raw_id` |
 | `core.market_snapshots` | PK `fetched_at` | `/global`의 총 시가총액, BTC·SOL 도미넌스, `fear_greed_value`, `raw_id` |
 | `core.equity_prices_daily` | PK `(ticker, session_date)` | `open`, `high`, `low`, `close`, `volume`, `source`, `available_at` |
 | `core.shares_outstanding` | PK `(ticker, as_of, source)` | `shares`, `filed_at`, `available_at`, `source_url` |
 | `core.balance_sheet` | PK `(ticker, as_of, source)` | `debt_total`, `debt_convertible`, `preferred`, `cash`, `xbrl_tags`, `filed_at`, `available_at`, `source_url` |
-| `core.manual_cost_basis`, `core.manual_shares`, `core.manual_balance_sheet` | PK `(ticker, as_of)` | `value`, `source_url NOT NULL`, `entered_by` |
+| `core.manual_cost_basis`, `core.manual_shares`, `core.manual_balance_sheet` | PK `(ticker, as_of)`. `manual_balance_sheet`만 `(ticker, as_of, item, label)` | `value`, `source_url NOT NULL`, `entered_by` |
 | `core.coin_prices` | PK `(coin_id, series, source_ts)` | USD 가격, 수집 시각, 원본 ID. `series`로 실시간 스냅샷·5분·시간·일 단위 종합가격을 구분. 시총·24시간 거래량은 제공 시 저장 |
 | `core.coin_ohlc_daily` | PK `(coin_id, day)` | `open`, `high`, `low`, `close`. API ts는 봉 마감 시각이므로 `day = ts − 1일`(F15) |
 | `core.onchain_ohlcv` | PK `(network, pool_address, token_mint, timeframe, ts)` | `o`, `h`, `l`, `c`, `volume_usd`, `token_mint` |
@@ -251,9 +252,9 @@ LEFT JOIN LATERAL (
 | 항목 | 결정 |
 |---|---|
 | 운영 | Neon PostgreSQL (Vercel 연동) |
-| 로컬 | `docker compose up`으로 PostgreSQL 실행(이미지 버전은 첫 구현 때 고정). README 재현 경로 |
+| 로컬 | `docker compose up -d --wait`로 PostgreSQL 실행(`postgres:17.12-alpine`, Neon과 같은 17 계열). README 재현 경로 |
 | 계정 | 수집·배치는 `pipeline_rw`, 대시보드는 게시용 뷰와 필요한 정규화 테이블에 SELECT 권한만 가진 `dashboard_ro`를 사용 |
-| 마이그레이션 | `db/migrations/NNN_*.sql`, `datrisk migrate`가 적용하고 `ops.schema_migrations`에 기록 |
+| 마이그레이션 | `db/migrations/NNN_*.sql`, `datrisk migrate`가 파일마다 한 트랜잭션으로 적용하고 `ops.schema_migrations`에 SHA-256과 함께 기록한다. 이미 적용한 파일이 바뀌면 실패한다. 001(12/7)은 `raw`·`ops`·`core` 테이블, `mart`는 002(12/9), `ml`은 003(12/11) |
 | 백업 | 주간 job: `pg_dump` → Actions artifact(보존 30일). Neon 자체 복구 기능은 보조 |
 | 키 위생 | `.env`는 `.gitignore`. GitHub push protection 활성화. manifest·원본 문서에 키 없음 |
 

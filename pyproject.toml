@@ -1,0 +1,39 @@
+[project]
+name = "datrisk"
+version = "0.1.0"
+description = "Batch pipeline for the SOL treasury risk tracker"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "psycopg[binary]>=3.2,<4",
+    "pyyaml>=6.0,<7",
+]
+
+[project.scripts]
+datrisk = "datrisk.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["uv_build>=0.11,<0.12"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = "pipeline"
+module-name = "datrisk"
+
+[tool.pytest.ini_options]
+testpaths = ["pipeline/tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+src = ["pipeline", "scripts"]
+extend-exclude = ["web"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["datrisk"]
