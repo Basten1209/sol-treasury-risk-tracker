@@ -7,42 +7,22 @@
 | 항목 | 결정 |
 |---|---|
 | 제품 | SOL을 보유한 상장사(DAT)마다 **원가 대비 여유, mNAV(시가총액 / 보유 SOL 가치), SOL 대비 레버리지(β)** 시계열을 만들고, 리스크 점수와 **SOL 경로 시나리오별 DAT 주가·mNAV 예측**을 보여주는 대시보드 |
-| 용도 | ① Superteam Earn × CoinGecko "Long Tail: Analytics, Data & Media" 트랙 제출(리스팅 예시 주제 4번 "Treasury company risk tracker"와 일치) ② **IDSC501 데이터 엔지니어링 기말 프로젝트** |
-| 마감 | 해커톤 **2026-12-15 23:59 UTC**(남은 기간 8일). CoinGecko Analyst 키 신청은 **2026-12-12 23:59 UTC**까지 → **오늘 신청**. 수업 기말 마감·형식은 미확인 |
-| Repo | 새 public repo `Basten1209/sol-treasury-risk-tracker`. 기존 `idsc501`은 밈코인 제안서 아카이브로 유지 |
-| 저장 | **MongoDB**: API 원본 응답 문서·실행 manifest·모델 실행 기록. **PostgreSQL**: 정규화 시계열·지표·예측·채점·운영 메타. MongoDB → PostgreSQL 단방향 ETL |
+| 용도 | Superteam Earn × CoinGecko "Long Tail: Analytics, Data & Media" 트랙 제출(리스팅 예시 주제 4번 "Treasury company risk tracker"와 일치) |
+| 마감 | 해커톤은 2026-12-15 23:59 UTC 마감. CoinGecko Analyst 키는 2026-12-12 23:59 UTC까지 신청 |
+| Repo | 새 public repo `Basten1209/sol-treasury-risk-tracker` |
+| 저장 | **PostgreSQL 단일 DB**. 원본 JSON은 `raw`, 실행 이력은 `ops`, 정규화 데이터·지표·예측은 `core`·`mart`·`ml`에 저장 |
 | 배치 에이전트 위치 | **GitHub Actions** cron(CPU runner). 수집 → ETL → SQL 지표 → LightGBM → Chronos-2 → 게시 |
 | 서빙 | **Vercel(Next.js)**. 서버 컴포넌트가 PostgreSQL을 **읽기 전용 계정**으로 조회한다. 실시간 SOL·온체인 가격은 서버 라우트가 CoinGecko를 프록시하며, 키는 서버에만 둔다 |
-| 운영 DB | Neon(PostgreSQL) 무료 티어, MongoDB Atlas M0 무료 티어. 로컬은 Docker Compose |
+| 운영 DB | Neon PostgreSQL. 로컬은 Docker Compose의 PostgreSQL |
 | 모델 수정 1 | mNAV·β·주식 거래량처럼 **타깃(주가)에서 파생된 변수는 미래 공변량으로 넣지 않는다**(past-only). 넣으면 미래 주가가 항등식으로 결정되는 순환 누출이 생긴다 |
 | 모델 수정 2 | LightGBM은 **SOL 시장 공변량만** 예측한다(분위 경로). 보유량·주식수는 마지막 값 유지 또는 시나리오로 둔다. 효과는 naive·oracle 비교 백테스트로 보고한다 |
 | 버전 고정 | Chronos-3가 2026-12-06에 공개되어 패키지 최신 버전이 3.x가 되었다 → **`chronos-forecasting>=2.2,<3`** |
 
 ---
 
-## 1. 배경과 피봇 범위
+## 1. 분석 범위
 
-### 1.1 이전 프로젝트
-
-`Basten1209/idsc501`은 데이터 엔지니어링 수업(IDSC501 / IMEN891K / AXGS-501)의 **"Meme Coin Analysis Dashboard"** 제안서와 설계 문서다(설계 기준일 2026-10-15). 내용은 다음과 같다. CoinMarketCap 크롤링 가격 CSV 10종과 X(FxTwitter)·Reddit 소셜 텍스트를 PostgreSQL + MongoDB에 적재한다. 이를 입력으로 OpenAI API가 다음 UTC 종가의 상승·하락을 예측하는 Streamlit 대시보드를 설계했다. 실행 코드는 없다.
-
-### 1.2 무엇이 바뀌고 무엇을 이어받나
-
-| 구분 | 이전 (Meme Coin) | 피봇 후 (SOL DAT Risk Tracker) |
-|---|---|---|
-| 대상 | 밈코인 10종 | SOL 보유 상장사(코어 4–6개) + SOL·Solana 생태계 토큰 |
-| 가격 소스 | CMC 크롤링 CSV(2026-10-07에서 멈춤) | CoinGecko API(Analyst) + 주가 EOD 소스 + SEC EDGAR |
-| 텍스트·문서 | X·Reddit 소셜 | 매입 공시 보도자료(`source_url`). P1에서 본문을 수집해 공시일·원가 추출 |
-| 예측 | OpenAI 방향(UP/DOWN) | LightGBM(SOL 공변량 분위 예측) → Chronos-2(DAT 주가 분위 예측) → mNAV 예측으로 변환 |
-| 저장 | PostgreSQL + MongoDB + 파일 아카이브 | **PostgreSQL + MongoDB**(원본 아카이브는 MongoDB가 담당) |
-| 화면 | Streamlit | Next.js on Vercel |
-
-**이어받는 원칙**: 원본 응답 보존과 manifest, `run_id`·`fetched_at`·`available_at` 구분, as-of(시점) 조인으로 미래 정보 누출 방지, 문서 → 관계형 단방향 ETL, 예측은 append-only로 저장하고 사후 채점, 측정하지 않은 성능은 표시하지 않음.
-
-### 1.3 Repo 분리
-
-- 해커톤 규칙: 프로젝트는 대회 기간(12/1 이후)에 만든 것이어야 한다. 새 repo의 첫 커밋은 2026-12-07이다. README에 "built during the hackathon"을 명시한다.
-- `idsc501` repo는 이전 제안서(10월) 기록으로 그대로 둔다. 수업 기말 보고서에서 "제안 이후 주제 변경"을 설명할 때 이 repo를 참조한다.
+SOL 보유 상장사 4–6개를 중심으로 매입 공시, 장마감 주가, 보유 SOL 가치를 연결한다. 기업별로 mNAV와 원가 대비 여유의 변화를 추적하고, SOL 가격 시나리오에 따라 주가와 mNAV가 얼마나 달라지는지 추정한다.
 
 ---
 
@@ -63,21 +43,11 @@
 
 ---
 
-## 3. 수업 기말 프로젝트 정렬
+## 3. 데이터 처리 원칙
 
-이전 제안서의 근거(`idsc501/proposal/evidence-and-references.md`): 기말 40%, "large-scale database를 사용한 실제로 유용한 제품, LLM 통합 가능", 평가 기준 Novelty·Impact·Technology·Presentation.
-
-| 강의 주제 | 이 프로젝트에서 보여줄 것 |
-|---|---|
-| 수집 (L2–5) | CoinGecko REST·온체인 API, SEC EDGAR XBRL API, 주가 API. P1: 공시 보도자료 페이지 크롤링 |
-| 탐색·전처리 | 시간대 정렬(뉴욕 장마감 ↔ UTC 시간봉), 공시일 기준 as-of, "0 = 누락" 처리, 중복 제거, 분할·정정 반영 |
-| SQL·관계·조인·집계 (L6–8) | 정규화 스키마와 제약, `LATERAL` as-of 조인, **윈도 함수 `regr_slope`로 롤링 β 계산**, 기업 × 거래일 mart |
-| JSON·문서 DB (L9–10) | 엔드포인트마다 구조가 다른 원본 JSON을 MongoDB에 문서로 저장하고 PostgreSQL로 ETL. 단일 PostgreSQL(JSONB) 대안과의 비교를 결정 기록으로 남김 (§6.1) |
-| 대규모 DB | 코어 범위만으로는 작다(§6.5). 실제 행 수를 보고하고, P1에서 **CoinGecko 전체 트레저리 엔티티(BTC·ETH·SOL)** 와 Solana 온체인 풀 OHLCV로 범위를 넓힌다 |
-| LLM 통합(선택) | P2: 매일의 리스크 변화를 요약하는 노트 생성. 필수 아님 |
-| Novelty / Impact / Technology / Presentation | 시나리오 조건부 DAT 프리미엄 예측 / DAT 투자자의 리스크 판단 / SQL·NoSQL 파이프라인 + ML / 해커톤 데모 영상·대시보드 재사용 |
-
-수업 기말 마감과 제출 형식은 아직 확인하지 못했다. 해커톤 산출물을 먼저 완성한 뒤, 수업용 보고서와 발표를 그 위에 만든다.
+- 수집 시각(`fetched_at`)과 시장에서 해당 정보를 알 수 있었던 시각(`available_at`)을 구분한다. 과거 시점의 지표와 예측에는 그때까지 공개된 자료만 사용한다.
+- 실행마다 `run_id`로 원본 응답과 처리 이력을 연결해 지표 계산을 재현할 수 있게 한다.
+- 발행한 예측을 보존하고 실현값이 들어오면 채점한다. 대시보드에 성능을 표시할 때는 평가 기간과 표본 수도 함께 제시한다.
 
 ---
 
@@ -118,8 +88,8 @@
 ### 5.1 CoinGecko REST (Analyst 키)
 
 - Base URL `https://pro-api.coingecko.com/api/v3`, 헤더 `x-cg-pro-api-key`(확인함). **쿼리스트링 키는 쓰지 않는다**(URL이 로그·manifest에 남음).
-- 해커톤 Analyst 한도: 월 500k 호출, 500 RPM, **2026-12-31까지**. 예상 사용량은 하루 2k 호출 미만이다.
-- 모든 응답은 먼저 MongoDB `raw_responses`에 저장한 뒤 ETL한다(§6.2).
+- 프로젝트 키의 `/key` 응답은 플랜명 `Other`, 월 500,000크레딧, 분당 500요청이다. 해커톤 키 사용 기한은 **2026-12-31까지**다. 분당 시세 조회는 코인 ID를 묶으면 하루 1,440호출(30일 43,200호출)이다. 백필·배치·재시도는 별도 집계한다.
+- 모든 응답은 먼저 PostgreSQL `raw.responses`에 저장한 뒤 ETL한다(§6.2).
 
 | 데이터 | 엔드포인트 | 용도 | 주기 | 주의 |
 |---|---|---|---|---|
@@ -132,6 +102,21 @@
 | SOL OHLC | `/coins/solana/ohlc/range?interval=daily` | 실현변동성(Parkinson) | 매 실행 | Analyst 이상. 요청당 180일 |
 | Solana 생태계 | `/coins/markets?category=solana-ecosystem` | "Solana token price" 패널, 생태계 강도 공변량 | 매 실행 | 카테고리 ID는 Day 1에 `/coins/categories/list`로 확인 |
 | 시장 전체 | `/global` | 시장 체제 피처 | 매 실행 | 현재값 → 스냅샷으로 이력화 |
+
+#### 가격을 어느 간격으로 모을 수 있나
+
+| 시계열 | 수집 계획 | 확인한 범위 |
+|---|---|---|
+| SOL 종합 현물가 | 상시 수집기가 `/simple/price?ids=solana&vs_currencies=usd&include_last_updated_at=true`를 60초마다 조회. 조회 시각과 공급자 갱신 시각을 따로 저장 | 실행을 시작한 시점부터 쌓이는 가격 스냅샷이다. 공급자 갱신 시각이 같으면 같은 관측이다. [현재가 API](https://docs.coingecko.com/reference/simple-price) |
+| SOL 종합가격 이력 | `/coins/solana/market_chart?vs_currency=usd&days=1`을 12시간마다 호출해 최근 24시간의 약 5분 간격 관측을 누적. 더 오래된 이력은 시간 단위로 백필 | 과거 구간의 명시적 `interval=1m`은 Enterprise 베타(2026-06-01 이후, 요청당 1일), `interval=5m`도 Enterprise 전용(요청당 10일). Analyst의 시간 단위 요청은 최대 100일. [최근 시세](https://docs.coingecko.com/reference/coins-id-market-chart) · [기간 조회](https://docs.coingecko.com/reference/coins-id-market-chart-range) |
+| Solana DEX 풀 | SOL/USDC 한 풀과 DAT 관련 풀부터 `/onchain/networks/solana/pools/{pool}/ohlcv/minute`로 1분 OHLCV 수집. `aggregate=1`, `currency=usd`, 대상 토큰 지정 | Analyst는 풀 추적 시작 시점까지 조회 가능(가장 이른 시점은 2021-09). 요청당 최대 1,000봉·6개월. 가장 오래된 봉의 시작 시각에서 1초를 뺀 값을 `before_timestamp`로 넘긴다. 프로젝트 키로 같은 풀의 `ohlcv/second?aggregate=1`도 확인했다. [풀 OHLCV](https://docs.coingecko.com/reference/pool-ohlcv-contract-address) |
+
+12월 7일 프로젝트 키로 직접 확인한 결과는 다음과 같다.
+
+- SOL 현재가와 `last_updated_at`을 수신했다. 최근 24시간(`market_chart?days=1`)은 288개 관측, 중앙 간격 300초였다. 과거 하루를 지정하면 `hourly`는 24개 관측을 반환했고, 같은 기간의 `1m`·`5m` 요청은 모두 HTTP 401이었다.
+- SOL/USDC 풀에서 1분봉 100개(중앙 간격 60초)와 1초봉 100개(중앙 간격 1초)를 받았다. 선택한 풀의 최근 7일을 1분봉으로 채우고 SOL/USDC는 최근 1시간의 1초봉도 수집한다. dfdvSOL/SOL은 같은 요청에서 각 4개만 반환했다. 무거래 구간은 비워 두고 마지막 봉의 시각을 표시한다. [SOL/USDC 표본](https://api.geckoterminal.com/api/v2/networks/solana/pools/Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE/ohlcv/minute?aggregate=1&limit=100) · [dfdvSOL/SOL 표본](https://api.geckoterminal.com/api/v2/networks/solana/pools/8GihPnBKAMfdhYC33ZMoC5t2L2EezAsUVsScfv5n1abc/ohlcv/minute?aggregate=1&limit=100)
+
+종합가격을 더 촘촘하게 관측하는 확장안은 `CGSimplePrice` WebSocket이다. 공식 문서에 따르면 거래가 활발한 코인은 약 10초까지 갱신 간격이 짧아진다. 실제 SOL 수신 간격과 프로젝트 키의 구독 권한은 연결 후 측정한다. [WebSocket 시세 규격](https://docs.coingecko.com/websocket/cgsimpleprice)
 
 ### 5.2 주가 (CoinGecko에 없음 → 외부 소스)
 
@@ -155,7 +140,7 @@
 
 | 데이터 | 방법 | 의미 |
 |---|---|---|
-| DAT 토큰화 주식(xStocks) | CoinGecko 코인(`dfdv-xstock` 등) + 온체인 `/onchain/networks/solana/tokens/{mint}/pools`, `/onchain/networks/solana/pools/{pool}/ohlcv/hour` | **주말·장외 24/7 DAT 가격** → "주말 implied mNAV"와 나스닥 종가 대비 괴리. 코어 티커별 xStock 존재 여부는 Day 1에 `xstocks-ecosystem` 카테고리로 확인 |
+| DAT 토큰화 주식(xStocks) | CoinGecko 코인(`dfdv-xstock` 등) + 온체인 `/onchain/networks/solana/tokens/{mint}/pools`, `/onchain/networks/solana/pools/{pool}/ohlcv/minute?aggregate=1` | **주말·장외 24/7 DAT 가격** → "주말 implied mNAV"와 나스닥 종가 대비 괴리. 코어 티커별 xStock 존재 여부는 Day 1에 `xstocks-ecosystem` 카테고리로 확인 |
 | DAT 발행 LST | 온체인 토큰 가격(dfdvSOL 등) | LST/SOL 환율 상승분 = 스테이킹 수익 → 트레저리 수익률 보조 지표 |
 | 홀더 추이(선택) | 온체인 holders 차트(Analyst) | 토큰화 주식 보유자 저변 |
 | 직접 검증(P2) | Solana RPC로 LST stake pool 계정 조회 | 공시 보유량의 일부를 온체인에서 교차 확인 |
@@ -163,7 +148,7 @@
 ### 5.5 시각 정렬
 
 - **거래일**: NYSE 세션(`exchange_calendars` XNYS) 기준. 기업 지표의 기본 단위다.
-- **SOL 가격**: 거래일 *d*의 미국 장마감(16:00 America/New_York, 12월은 21:00 UTC)에 해당하는 CoinGecko 시간봉 값. 00:00 UTC 일봉을 쓰면 주가와 3–4시간 어긋나 β가 과소추정된다. `sol_px_usclose`와 `sol_px_utc00`을 모두 저장한다.
+- **SOL 가격**: 거래일 *d*의 실제 미국 장마감 직전의 가장 최근 CoinGecko 종합가격 관측(장마감 시각 포함). 원천 간격·시차도 기록하고 1시간보다 오래된 관측은 결측 처리한다. 00:00 UTC 일봉을 쓰면 주가와 3–4시간 어긋나 β가 과소추정된다. `sol_px_usclose`와 `sol_px_utc00`을 모두 저장한다.
 - 주말·휴일 SOL 수익률은 직전 거래일 장마감 → 다음 거래일 장마감 구간으로 계산해 주가 수익률과 구간을 맞춘다.
 
 ### 5.6 시점(as-of) 규칙: 누출 방지
@@ -180,27 +165,20 @@
 
 ---
 
-## 6. 저장 설계 — PostgreSQL + MongoDB
+## 6. 저장 설계 — PostgreSQL
 
-### 6.1 결정 기록
+### 6.1 원본에서 지표까지
 
-| 저장소 | 소유 데이터 | 이유 |
+수집기는 API 응답을 `raw`에 JSONB로 보존한다. ETL은 저장된 응답을 다시 읽어 `core`의 기업·시계열 테이블을 채운다. 배치는 SQL로 `mart`의 지표를 계산하고 예측과 평가는 `ml`에 기록한다. 운영과 로컬 개발 모두 같은 SQL 마이그레이션을 사용한다.
+
+### 6.2 원본과 실행 이력
+
+| 테이블 | 내용 | 키와 재처리 규칙 |
 |---|---|---|
-| **MongoDB** | API 원본 응답, 실행 manifest, 모델 실행 기록, (P1) 공시 본문 | 엔드포인트마다 구조가 다른 중첩 JSON(엔티티, `[ts, value]` 배열, 거래 리스트, 온체인 풀)을 원형 그대로 보관하는 **재처리(re-ETL)의 원천** |
-| **PostgreSQL** | 기업·시계열·as-of 값·지표 mart·예측·채점·운영 메타 | 키와 제약, as-of 조인, 윈도 함수(롤링 β), 대시보드 조회 |
-
-- 흐름은 **MongoDB → ETL → PostgreSQL 단방향**이다. 대시보드는 PostgreSQL만 읽는다.
-- 대안인 **PostgreSQL 단일(JSONB 원본 테이블)** 은 운영이 더 단순하다. 그래도 두 저장소를 택한 이유는, 수업 목표인 문서 → 관계형 ETL을 구현·평가하고 이전 제안서의 DB 결정과 연속성을 유지하기 위해서다. 비용은 서비스 두 개의 운영·백업·자격증명 관리다. 성능상 이점은 주장하지 않는다.
-- 이전 계획안의 "Parquet + `data` 브랜치"는 폐기한다. 재현용 스냅샷은 P2로 주간 Parquet export만 남긴다.
-
-### 6.2 MongoDB (`datrisk` DB)
-
-| 컬렉션 | 문서 | 인덱스·규칙 |
-|---|---|---|
-| `raw_responses` | `{_id: sha256(endpoint + 정규화 params + payload), source, endpoint, params(키 제외), http_status, first_fetched_at, last_fetched_at, run_ids[], schema_ver, payload}` | upsert: `$setOnInsert`(payload 등), `$max`(last_fetched_at), `$addToSet`(run_ids). 내용이 같으면 새 문서를 만들지 않는다. 인덱스 `(source, endpoint, params.entity_id, last_fetched_at)` |
-| `runs` | 실행 manifest: `run_id`, job, 시작·종료, git SHA, 요청 목록과 결과 문서 `_id`, 실패 사유 | `run_id` unique |
-| `model_runs` | LightGBM·Chronos-2 설정, 모델 revision 해시, 입력 스냅샷 쿼리와 행 해시, 피처 중요도, 원 출력 요약 | `(origin, model_ver)` |
-| `disclosures` (P1) | `source_url`, 수집 HTML의 본문 텍스트, 파싱한 공시일·매입 수량·평균가 | `source_url` unique |
+| `raw.responses` | 출처, 엔드포인트, 인증값을 제외한 파라미터, 응답 JSONB, 스키마 버전 | `raw_id`는 출처·경로·정규화된 파라미터·응답 내용의 해시. 동일 응답은 한 번 저장 |
+| `ops.runs`, `ops.requests` | 실행별 작업명·git SHA·시작/종료 시각. 요청별 HTTP 상태·수집 시각·오류·응답 참조 | 실행 PK는 `run_id`. 요청은 `(run_id, request_no)`로 식별하고 응답이 있으면 `raw_id`로 연결 |
+| `ml.model_runs` | 예측 원점, 모델 버전, 설정 JSONB, 입력 쿼리와 스냅샷 해시, 출력 요약 | 예측 행에서 실행 ID 참조 |
+| `raw.disclosures` (P1) | 공시 본문과 파싱 결과 | `source_url`로 조회 |
 
 ### 6.3 PostgreSQL 스키마
 
@@ -212,9 +190,9 @@
 | `core.equity_prices_daily` | PK `(ticker, session_date)` | `open`, `high`, `low`, `close`, `volume`, `source`, `available_at` |
 | `core.shares_outstanding` | PK `(ticker, as_of, source)` | `shares`, `filed_at`, `available_at`, `source_url` |
 | `core.manual_cost_basis`, `core.manual_shares` | PK `(ticker, as_of)` | `value`, `source_url NOT NULL`, `entered_by` |
-| `core.coin_prices_hourly` | PK `(coin_id, ts)` | `price`, `market_cap`, `volume` |
+| `core.coin_prices` | PK `(coin_id, series, source_ts)` | USD 가격, 수집 시각, 원본 ID. `series`로 실시간 스냅샷·5분·시간·일 단위 종합가격을 구분. 시총·24시간 거래량은 제공 시 저장 |
 | `core.coin_ohlc_daily` | PK `(coin_id, day)` | `open`, `high`, `low`, `close` |
-| `core.onchain_ohlcv` | PK `(network, pool_address, timeframe, ts)` | `o`, `h`, `l`, `c`, `volume_usd`, `token_mint` |
+| `core.onchain_ohlcv` | PK `(network, pool_address, token_mint, timeframe, ts)` | `o`, `h`, `l`, `c`, `volume_usd`, `token_mint` |
 | `mart.features_daily` | PK `(entity_id, session_date)` | §7의 모든 지표 + 품질 플래그 |
 | `mart.risk_daily` | PK `(entity_id, session_date)` | 구성요소 점수, 종합 점수, 가중치 버전 |
 | `ml.cov_forecasts` | UNIQUE `(origin, variable, horizon, model_ver)` | `q05…q95` |
@@ -223,7 +201,7 @@
 | `ml.backtest_metrics` | PK `(eval_id, variant, ticker, horizon)` | WQL, MASE, coverage, n |
 | `ops.runs`, `ops.source_freshness`, `ops.builds`, `ops.schema_migrations` | – | 실행 상태, 소스별 최신 시각, 게시 이력 |
 
-수업에서 보여줄 SQL 예시(mart 계산을 SQL로 수행):
+다음 SQL로 롤링 β를 계산하고 장마감 시점의 보유량을 조회한다.
 
 ```sql
 -- 롤링 60거래일 β: 윈도 함수로 쓰는 집계 regr_slope
@@ -248,25 +226,26 @@ LEFT JOIN LATERAL (
 
 | 항목 | 결정 |
 |---|---|
-| 운영 | Neon PostgreSQL(무료, Vercel 연동), MongoDB Atlas M0(무료 512MB) |
-| 로컬 | `docker compose up`으로 PostgreSQL·MongoDB 실행(이미지 버전은 첫 구현 때 고정). README 재현 경로 |
-| 계정 | PostgreSQL `pipeline_rw`(Actions), `dashboard_ro`(Vercel, `mart`·`ml`·`ops` SELECT만). Atlas `pipeline` 사용자(`datrisk` DB readWrite만) |
-| 네트워크 | GitHub Actions IP는 고정되지 않아 Atlas 허용 목록을 `0.0.0.0/0`로 두어야 한다 → 강한 비밀번호 + 최소 권한 사용자로 위험을 제한(§13) |
+| 운영 | Neon PostgreSQL (Vercel 연동) |
+| 로컬 | `docker compose up`으로 PostgreSQL 실행(이미지 버전은 첫 구현 때 고정). README 재현 경로 |
+| 계정 | 수집·배치는 `pipeline_rw`, 대시보드는 게시용 뷰와 필요한 정규화 테이블에 SELECT 권한만 가진 `dashboard_ro`를 사용 |
 | 마이그레이션 | `db/migrations/NNN_*.sql`, `datrisk migrate`가 적용하고 `ops.schema_migrations`에 기록 |
-| 백업 | 주간 job: `pg_dump` + `mongodump` → Actions artifact(보존 30일). Neon 자체 복구 기능은 보조 |
+| 백업 | 주간 job: `pg_dump` → Actions artifact(보존 30일). Neon 자체 복구 기능은 보조 |
 | 키 위생 | `.env`는 `.gitignore`. GitHub push protection 활성화. manifest·원본 문서에 키 없음 |
 
 ### 6.5 예상 규모(초기)
 
 | 데이터 | 행 수(대략) |
 |---|---:|
+| SOL 분당 시세 / 풀 1분봉 | 각각 하루 최대 1,440행(풀당, 무거래 분 제외) |
+| SOL/USDC 1초봉 | 시간당 최대 3,600행. 첫날 실제 테이블·인덱스·JSONB 용량을 측정해 보존 기간 결정 |
 | SOL 시간봉 2025-01~ | 약 17k |
 | SOL·BTC 일봉 2020~ | 약 5k |
 | 코어 주가 일봉(pivot 이전 포함) | 수천 |
 | 트레저리 거래(코어) | 100 미만 |
 | 원본 문서 | 실행당 수십 건(내용이 같으면 중복 저장하지 않음) |
 
-**코어 범위만으로는 대규모가 아니다.** 수업 보고서에는 실측 행 수와 용량을 그대로 쓴다. P1에서 BTC·ETH·SOL 전체 트레저리 엔티티(`/entities/list` 기준 수백 개 기업)의 스냅샷·거래내역과 Solana 온체인 풀 OHLCV를 수집해 비교 패널("SOL DAT vs BTC DAT mNAV")을 만들면 규모와 유용성을 함께 키울 수 있다.
+**코어 범위만으로는 대규모가 아니다.** 초기 백필 후 테이블별 행 수와 용량을 측정한다. P1에서 BTC·ETH·SOL 전체 트레저리 엔티티(`/entities/list` 기준 수백 개 기업)의 스냅샷·거래내역과 Solana 온체인 풀 OHLCV를 수집해 비교 패널("SOL DAT vs BTC DAT mNAV")을 만들면 규모와 유용성을 함께 키울 수 있다.
 
 ---
 
@@ -376,14 +355,15 @@ flowchart LR
     F --> Q["quality gate → publish"]
   end
   CG[(CoinGecko Pro API)] --> I
+  CG --> S["상시 수집기 · 60초 시세 조회"]
+  S --> PG
   EQ[(주가 EOD)] --> I
   SEC[(SEC EDGAR)] --> I
-  I -- "원본 응답 · manifest" --> M[("MongoDB Atlas<br/>raw_responses · runs · model_runs")]
-  M --> E
-  E --> PG[("PostgreSQL (Neon)<br/>core · mart · ml · ops")]
+  I -- "원본 응답 · 실행 기록" --> PG[("Neon PostgreSQL<br/>raw · core · mart · ml · ops")]
+  PG -- "원본 JSONB" --> E
+  E -- "정규화 시계열" --> PG
   T --> PG
   F -- "예측 · 모델 실행 기록" --> PG
-  F -. "설정 · 입력 스냅샷" .-> M
   PG -- "읽기 전용 계정" --> V["Vercel · Next.js 대시보드"]
   CG -- "서버 라우트 프록시 (60초 캐시)<br/>SOL · xStock · LST 현재가" --> V
   V --> U["사용자"]
@@ -391,8 +371,8 @@ flowchart LR
 
 | 구성요소 | 실행 위치 | 트리거 | 비밀값 |
 |---|---|---|---|
-| 배치 에이전트(`datrisk` CLI) | GitHub Actions `ubuntu-latest` | cron + `workflow_dispatch` | `COINGECKO_API_KEY`, `SEC_USER_AGENT`, `DATABASE_URL`(pipeline_rw), `MONGODB_URI` (GitHub Secrets) |
-| 원본·실행 기록 | MongoDB Atlas M0 | 배치가 기록 | – |
+| 배치 에이전트(`datrisk` CLI) | GitHub Actions `ubuntu-latest` | cron + `workflow_dispatch` | `COINGECKO_API_KEY`, `SEC_USER_AGENT`, `DATABASE_URL`(pipeline_rw) (GitHub Secrets) |
+| 분당 시세 수집기 | 상시 실행 Python 프로세스(로컬에서는 Docker Compose) | 60초마다 | CoinGecko 키, `DATABASE_URL` |
 | 정규화·지표·예측 | Neon PostgreSQL | 배치가 기록 | – |
 | 대시보드 | Vercel (Next.js App Router, 서버 컴포넌트) | 요청 시 렌더링, `revalidate: 300` | `DATABASE_URL_READONLY`(dashboard_ro), `COINGECKO_API_KEY` (서버 전용) |
 | 실시간 가격 | Vercel 서버 라우트 `/api/live` | 브라우저 요청, 60초 캐시 | 위와 동일. 브라우저에는 키를 전달하지 않음 |
@@ -414,9 +394,11 @@ flowchart LR
 
 | Cron | 이름 | 내용 |
 |---|---|---|
+| 상시 프로세스 (60초) | **spot** | SOL 종합가격 조회. 중단 시 누락 분은 그대로 두고 별도 5분 시계열을 표시 |
+| `7 * * * *` | **pool-minute** | 매시간 풀별로 완료된 1분봉을 이전 수집 시각까지 겹쳐 조회하고 upsert. 첫 백필은 최근 7일. SOL/USDC는 같은 배치에서 직전 1시간의 완료된 1초봉도 페이지 단위로 조회 |
 | `30 22 * * 1-5` | **daily-close** | 전체: ingest → ETL → SQL mart → 리스크 → LightGBM 추론 → Chronos-2(시나리오 그리드) → 채점 → publish. 예측 원점 = 당일 거래일 |
-| `15 1,13 * * *` | **crypto-refresh** | 주말 포함 하루 2회: 트레저리 스냅샷·거래내역, SOL, 온체인. 주가는 직전 종가를 유지하고 `equity_stale`로 표시. **새 매입 공시 감지** 시 이벤트로 기록. 예측은 다시 만들지 않음 |
-| `0 3 * * 0` | **weekly** | SEC companyfacts 갱신, LightGBM 재학습(모델 버전 증가), 백테스트, `pg_dump`·`mongodump` 백업 |
+| `15 1,13 * * *` | **crypto-refresh** | 주말 포함 하루 2회: SOL 최근 24시간의 5분 가격, 트레저리 스냅샷·거래내역, SOL, 온체인. 주가는 직전 종가를 유지하고 `equity_stale`로 표시. **새 매입 공시 감지** 시 이벤트로 기록. 예측은 다시 만들지 않음 |
+| `0 3 * * 0` | **weekly** | SEC companyfacts 갱신, LightGBM 재학습(모델 버전 증가), 백테스트, `pg_dump` 백업 |
 | 수동 | **backfill** | 전체 이력: `days=max`, 거래내역 전체 페이지, SOL 시간봉 2025-01부터 100일 단위, 주가는 pivot 이전 포함 |
 
 서머타임(EDT)에는 장마감이 20:00 UTC다. cron은 그대로 두고, 코드가 거래일별 장마감 시각을 캘린더로 계산한다.
@@ -427,7 +409,7 @@ flowchart LR
 - `core` 테이블은 자연키로 `INSERT … ON CONFLICT DO UPDATE` 한다. 같은 실행을 반복해도 결과가 같다.
 - 예측 테이블은 append-only다. UNIQUE 키 + `ON CONFLICT DO NOTHING`이며, 이미 발행한 예측은 수정하지 않는다.
 - 재조회 창: SOL 시간봉 최근 3일, 주가 최근 10거래일, 트레저리 거래내역 전체(건수가 작음).
-- 거래내역에 새 행이 생기면 해당 날짜 이후의 보유량·원가·mart를 재계산한다. 과거 예측의 입력은 `model_runs`의 스냅샷 해시로 보존된다.
+- 거래내역에 새 행이 생기면 해당 날짜 이후의 보유량·원가·mart를 재계산한다. 과거 예측의 입력은 `ml.model_runs`의 스냅샷 해시로 보존된다.
 - **게시는 하나의 PostgreSQL 트랜잭션**으로 한다. mart 갱신, 예측 insert, `ops.builds`(status = published, 소스별 최신 시각)를 함께 커밋해 대시보드가 중간 상태를 보지 않게 한다.
 
 ### 10.3 품질 게이트
@@ -462,26 +444,25 @@ Analyst 접근은 2026-12-31에 끝난다. Demo로 내려가면 `holding_chart`�
 
 ---
 
-## 12. 8일 일정 (12/7–12/15)
+## 12. 해커톤 제출 일정 (12/15 마감)
 
 | 날짜 | 작업 | 완료 기준 |
 |---|---|---|
-| **12/7 (월)** | Analyst 키 신청. 새 repo 골격(`pipeline/`, `web/`, `db/migrations/`, `docker-compose.yml`, `.env.example`). Neon·Atlas 생성, 계정·권한 설정. `companies.yaml` 확정(entity_id·ticker·CIK·pivot date). **GitHub runner에서 주가 소스 접근 테스트** | 모든 소스에서 실제 응답 1회 수신, 로컬·운영 DB 접속 |
-| **12/8 (화)** | ingest 클라이언트(재시도·레이트리밋), MongoDB `raw_responses`·`runs`, 마이그레이션 001, Mongo → `core` ETL, 전체 백필 | `core` 테이블 행 수·기간 리포트 |
+| **12/7 (월)** | 프로젝트 키로 수집기 연결 확인. 새 repo 골격(`pipeline/`, `web/`, `db/migrations/`, `docker-compose.yml`, `.env.example`). Neon·로컬 PostgreSQL 설정. `companies.yaml` 확정(entity_id·ticker·CIK·pivot date). **GitHub runner에서 주가 소스 접근 테스트** | 모든 소스에서 실제 응답 1회 수신, 로컬·운영 DB 접속 |
+| **12/8 (화)** | ingest 클라이언트(재시도·레이트리밋), 원본 응답·실행 기록 저장(§6.1), 마이그레이션 001, 원본 → `core` ETL, 분당 시세 수집 시작 및 풀 1분봉 백필 | `core` 테이블 행 수·기간 리포트 |
 | **12/9 (수)** | as-of 규칙, SQL mart(지표·β·리스크), 품질 게이트, 게시 트랜잭션. **GitHub Actions 첫 가동** | 화요일 장마감 데이터 자동 반영 |
-| **12/10 (목)** | Next.js Overview·Company, `/api/live`, Vercel 배포(읽기 전용 계정), CoinGecko attribution | 공개 URL에서 실데이터 표시 |
+| **12/10 (목)** | Next.js Overview·Company, `/api/live`, Vercel 배포(읽기 전용 계정), CoinGecko attribution | 공개 URL에서 실데이터와 SOL 종합 시세·풀 1분봉의 출처/간격 표시 |
 | **12/11 (금)** | LightGBM SOL 분위 모델, Chronos-2 예측·시나리오 그리드, mNAV 변환. **첫 라이브 예측 기록**(장마감 후) | `ml.dat_forecasts` 첫 행 |
-| **12/12 (토)** | 백테스트(비교군 ①–⑤), 예측·스트레스 UI. 키 신청 마감일이므로 미수령 시 지원 채널에 문의 | Track record에 측정값 표시 |
-| **12/13 (일)** | 온체인 패널(xStock·LST·생태계 토큰), Methodology, 버그 수정 | Solana 요건 화면 완성 |
-| **12/14 (월)** | README(설정, `.env.example`, How CoinGecko/Solana is used, 스크린샷), 3분 데모 영상. 월요일 장마감 run 검증 | 새 클론에서 README대로 실행 성공 |
+| **12/12 (토)** | 기업 한 곳의 매입 공시와 대시보드 지표 대조. 비교군 백테스트 결과 검증 | 공시 출처에서 지표를 재현하고 평가 기간·표본 수 표시 |
+| **12/13 (일)** | SOL/USDC와 DAT 관련 풀을 온체인 패널에 연결하고 무거래 구간 표시 확인 | 풀별 가격·거래량·마지막 관측 시각 확인 |
+| **12/14 (월)** | 온체인 패널과 예측·스트레스 UI 검증, README(설정, `.env.example`, How CoinGecko/Solana is used, 스크린샷), 3분 데모 영상. 월요일 장마감 run 검증 | 온체인 데이터 시연, 새 클론에서 실행 성공, 영상 준비 |
 | **12/15 (화)** | 버퍼, **12:00 UTC까지 제출**(마감 23:59 UTC) | 제출 완료 |
-| 12/16~ | 수업 기말: P1 범위 확장(전체 트레저리 엔티티, 공시 본문), 보고서·발표 | 수업 마감 확인 후 확정 |
 
-**범위 축소 순서**: P2(EV 기반 mNAV, RPC 검증, 홀더 차트, fine-tuning, LLM 노트)부터 제외한다. 다음은 P1(스트레스 그리드 7 → 3개, 백테스트 원점 26 → 12, 전체 엔티티 확장은 해커톤 이후)이다. **P0(수집, MongoDB·PostgreSQL 적재, 지표·리스크, 기본 시나리오 예측, 온체인 패널 1개 이상, Actions 자동 갱신, README·영상)은 유지한다.**
+**범위 축소 순서**: P2(EV 기반 mNAV, RPC 검증, 홀더 차트, fine-tuning, LLM 노트)부터 제외한다. 다음은 P1(스트레스 그리드 7 → 3개, 백테스트 원점 26 → 12, 전체 엔티티 확장은 해커톤 이후)이다. **해커톤 P0(수집, 원본·정규화 데이터 적재, 지표·리스크, 기본 시나리오 예측, 온체인 패널 1개 이상, Actions 자동 갱신, README·영상)은 유지한다.**
 
 ---
 
-## 13. 위험 요소와 남은 질문
+## 13. 위험 요소
 
 | 위험 | 영향 | 대응 |
 |---|---|---|
@@ -491,15 +472,8 @@ Analyst 접근은 2026-12-31에 끝난다. Demo로 내려가면 `holding_chart`�
 | SOL 예측력 부족 | 기본 시나리오가 랜덤워크 수준 | 시나리오 조건부 예측을 주 기능으로 두고 oracle 대비 차이를 공개 |
 | yfinance 차단 | 일일 갱신 실패 | 어댑터 2순위로 자동 전환 |
 | 생존 편향(SKYA 등) | 백테스트 과대평가 | 이탈 기업 포함, 이탈 이후 제외 사유 표시 |
-| Atlas `0.0.0.0/0` 허용 | 자격증명 유출 시 노출 | 최소 권한 사용자, 강한 비밀번호, 원본 데이터만 저장(개인정보 없음) |
-| DB 두 개 운영 부담(8일 일정) | 일정 지연 | Mongo 사용은 원본 저장·manifest로 한정, 쿼리 경로는 PostgreSQL 하나 |
-| Chronos 버전 | API 변경 | `<3` 고정, 모델 revision을 `model_runs`에 기록 |
-
-**남은 질문**
-
-1. 수업 기말의 마감과 제출 형식(보고서·발표·데모)이 언제, 무엇인지.
-2. 팀 구성과 역할 분담(파이프라인 / DB / 모델 / 프론트엔드).
-3. 수업에서 MongoDB 사용이 필수인지. 필수가 아니고 일정이 밀리면 원본을 PostgreSQL JSONB로 옮기는 단순화를 쓸 수 있다.
+| 수집기 중단·얇은 풀의 무거래 구간 | 분 단위 시계열에 공백 | 마지막 관측 시각·풀 주소·데이터 간격을 표시하고 실제 응답에서 복구 가능한 구간만 백필 |
+| Chronos 버전 | API 변경 | `<3` 고정, 모델 revision을 `ml.model_runs`에 기록 |
 
 ---
 
@@ -513,4 +487,3 @@ Analyst 접근은 2026-12-31에 끝난다. Demo로 내려가면 `holding_chart`�
 - Chronos-2: https://huggingface.co/amazon/chronos-2, https://github.com/amazon-science/chronos-forecasting, https://arxiv.org/abs/2510.15821
 - DFDVx: https://www.coingecko.com/en/coins/dfdv-xstock / dfdvSOL: https://www.theblock.co/post/356137/defi-development-corp-taps-liquid-staking
 - SEC EDGAR 접근 규칙: https://www.sec.gov/os/accessing-edgar-data
-- 이전 제안서·수업 요구사항 근거: https://github.com/Basten1209/idsc501 (`proposal/evidence-and-references.md`)

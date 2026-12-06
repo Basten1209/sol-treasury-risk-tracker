@@ -29,3 +29,6 @@ out/
 .DS_Store
 .idea/
 .vscode/
+
+# Local project notes
+/docs/local-notes.md

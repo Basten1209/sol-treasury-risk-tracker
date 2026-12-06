@@ -13,10 +13,9 @@ It also forecasts how each company's stock price and premium (mNAV) may move und
 > **Status (2026-12-07): planning.** No pipeline, database, model, or dashboard code exists yet.
 > The implementation plan (in Korean) is at [`docs/implementation-plan.md`](docs/implementation-plan.md).
 
-## Context
+## Hackathon
 
-- **Superteam Earn × CoinGecko, Long Tail: Analytics, Data & Media track.** This repository was created on 2026-12-07, during the hackathon build window (from 2026-12-01). All content here was built during the hackathon.
-- **IDSC501 Data Engineering final project.** The earlier course proposal on a different topic is archived at [Basten1209/idsc501](https://github.com/Basten1209/idsc501).
+**Superteam Earn × CoinGecko, Long Tail: Analytics, Data & Media track.** This repository was created on 2026-12-07, during the hackathon build window (from 2026-12-01). All content here was built during the hackathon.
 
 ## Planned architecture
 
@@ -24,7 +23,8 @@ It also forecasts how each company's stock price and premium (mNAV) may move und
 |---|---|
 | Sources | CoinGecko API (public treasury holdings and transactions, SOL market data, Solana onchain pools), equity end-of-day prices, SEC EDGAR XBRL |
 | Batch pipeline | Python, run on a GitHub Actions schedule: ingest → ETL → SQL metrics → LightGBM → Chronos-2 → publish |
-| Storage | MongoDB holds raw API responses and run manifests. PostgreSQL holds normalized time series, metrics, forecasts, and scores. ETL runs one way, MongoDB → PostgreSQL |
+| Intraday prices | A persistent Python collector samples the SOL spot price every minute. Scheduled jobs retrieve recent five-minute SOL market prices and one-minute OHLCV for selected Solana DEX pools, plus one-second candles for the SOL/USDC pool |
+| Storage | One PostgreSQL database stores raw API payloads as JSONB, run manifests, normalized prices, metrics, forecasts and scores |
 | Dashboard | Next.js on Vercel. Reads PostgreSQL with a read-only role. Live prices come through a server-side CoinGecko proxy |
 
 ## How CoinGecko API is used
