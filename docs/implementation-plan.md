@@ -1,6 +1,8 @@
 # SOL Treasury Company Risk Tracker — 구현 계획
 
-**작성 기준일: 2026-12-07 (월).** 이 문서는 구현 계획이다. 아직 코드, 수집기, DB, 대시보드, 모델은 없다. "확인함"은 2026-12-07에 공식 문서나 실제 API 응답으로 확인한 사실이고, "검증 필요"는 Day 1–4에 코드로 확인해야 하는 가정이다.
+**작성 기준일: 2026-12-07 (월).** 이 문서는 구현 계획이다. 아직 수집기, DB, 대시보드, 모델은 없다. "확인함"은 2026-12-07에 공식 문서나 실제 API 응답으로 확인한 사실이고, "검증 필요"는 Day 1–4에 코드로 확인해야 하는 가정이다.
+
+CoinGecko 응답 형식은 2026-12-07에 Analyst 키로 실측했다(`scripts/probe_coingecko.py`). 결과는 [`coingecko-api-catalog.md`](coingecko-api-catalog.md)에 있으며, 이 문서에서 "F1" 같은 번호는 그 문서의 발견 항목을 가리킨다.
 
 ## 0. 요약
 
@@ -16,6 +18,7 @@
 | 운영 DB | Neon PostgreSQL. 로컬은 Docker Compose의 PostgreSQL |
 | 모델 수정 1 | mNAV·β·주식 거래량처럼 **타깃(주가)에서 파생된 변수는 미래 공변량으로 넣지 않는다**(past-only). 넣으면 미래 주가가 항등식으로 결정되는 순환 누출이 생긴다 |
 | 모델 수정 2 | LightGBM은 **SOL 시장 공변량만** 예측한다(분위 경로). 보유량·주식수는 마지막 값 유지 또는 시나리오로 둔다. 효과는 naive·oracle 비교 백테스트로 보고한다 |
+| 데이터 수정 | CoinGecko `m_nav`와 `holding_value_in_usd`는 지표 계산에 쓰지 않는다. `m_nav`는 정의가 다르고(F1), `holding_value_in_usd`는 2026-09-05부터 0이다(F2). mNAV와 NAV는 보유량, SOL 가격, 주식수로 직접 계산한다 |
 | 버전 고정 | Chronos-3가 2026-12-06에 공개되어 패키지 최신 버전이 3.x가 되었다 → **`chronos-forecasting>=2.2,<3`** |
 
 ---
@@ -33,9 +36,9 @@ SOL 보유 상장사 4–6개를 중심으로 매입 공시, 장마감 주가, �
 | 요구사항 / 심사 기준 | 대응 |
 |---|---|
 | CoinGecko API가 제품의 핵심 | 트레저리 엔드포인트 5종, SOL 가격·OHLC, Solana 생태계 토큰, 온체인(GeckoTerminal) 풀·토큰 데이터 (§5.1) |
-| Solana 사용 필수(온체인 데이터 / 지갑 / 프로그램 중 하나) | **온체인 Solana 데이터**: 토큰화 DAT 주식(xStocks, 예: DFDVx)의 24/7 가격·유동성, DAT 발행 LST(예: dfdvSOL)의 가격·환율 (§5.4) |
+| Solana 사용 필수(온체인 데이터 / 지갑 / 프로그램 중 하나) | **온체인 Solana 데이터**: 토큰화 DAT 주식 DFDVx의 24/7 가격·유동성(P0). DAT 발행 LST(dfdvSOL)의 환율은 Solana RPC로 stake pool 계정을 직접 읽어 구한다(P1) (§5.4) |
 | 예시 4번이 요구하는 내용 | 보유 기업 목록, 원가 대비 시가, **매입 내역 전체**, 리스크 점수(원가 아래로 내려가기까지의 하락 여유, 보유자산 대비 밸류에이션) (§7) |
-| 기업 시가총액은 "다른 소스" | 주가 EOD 소스 + 발행주식수(SEC EDGAR, CoinGecko `amount_per_share` 역산) (§5.2–5.3) |
+| 기업 시가총액은 "다른 소스" | 주가 EOD 소스 + 발행주식수(SEC EDGAR, yfinance. CoinGecko `amount_per_share` 역산은 비교용) (§5.2–5.3) |
 | 제출물 | 라이브 앱 링크, public GitHub repo, 3분 이하 데모 영상. README에 설정 방법, `.env.example`, "How CoinGecko API is used", "How Solana is used", 스크린샷 2–4장 |
 | 실격 사유 | API 키 커밋, 조작된 결과 → 키는 헤더로만 전송하고 manifest에서 제거. 백테스트·라이브 성능은 측정값만 표시 |
 | CoinGecko 표기 | 데이터를 보여주는 모든 화면에 attribution 가이드를 따른 출처 표기 |
@@ -66,18 +69,22 @@ SOL 보유 상장사 4–6개를 중심으로 매입 공시, 장마감 주가, �
 | KIDZ | `classover-holdings` | 57,793 | 8.55M | 표시만(규모 작음) |
 | GLXY, BTGO, EXOD 등 | – | – | – | 표시만. SOL이 자산의 일부인 사업회사라 mNAV 해석이 다름 |
 
-엔티티·보유 차트·거래내역 응답에서 확인한 점(키 없이 호출해 `days=365`, 1페이지로 제한됨):
+Analyst 키로 엔티티·보유 차트(`days=max`)·거래내역(전체 페이지)을 받아 확인한 값이다(카탈로그 §3.1). 주가는 yfinance의 12/4 종가다.
 
-| 항목 | DFDV (`defi-dev`) | FWDI (`forward-industries`) |
-|---|---|---|
-| `m_nav` | 0.85 | **0.47** |
-| `amount_per_share` → 역산 주식수 | 0.0797 → 약 32.6M주 | 0.1144 → 약 76.3M주 |
-| 엔티티 `average_entry_value_usd` | null | null |
-| 거래내역 건수 / 최초 거래일 | 37건 / 2025-04-08 | 10건 / 2025-09-15 |
-| 거래 금액·평균원가가 **0으로 채워진** 건 | 13 / 37 | 7 / 10 |
-| `holding_chart` 포인트(365일, 빈 구간 제외) | 13 | 7 |
+| 항목 | DFDV | FWDI | UPXI | HSDT |
+|---|---|---|---|---|
+| 종가 (12/4) | $2.13 | $3.30 | $0.421 | $1.45 |
+| CoinGecko `m_nav` | 0.86 | 0.47 | 1.77 | null |
+| 종가 × CG 역산 주식수 / 보유 가치 | **0.44** | 0.47 | **0.28** | 0.75 |
+| CG 역산 주식수 / yfinance 주식수 | 32.6M / 40.05M | 76.3M / 81.4M | 88.2M / 88.9M | 65.1M / 62.9M |
+| 엔티티 `average_entry_value_usd` | null | null | $149.71 | $220.44 |
+| 거래 건수 / 최초 거래일 | 37 / 2025-04-08 | 10 / 2025-09-15 | 12 / 2025-04-29 | 4 / 2025-09-22 |
+| 금액·평균원가가 0인 거래 | 13 / 37 | 7 / 10 | 6 / 12 | 3 / 4 |
+| xStock | DFDVx(사용 가능) | 없음 | 없음 | HSDTx(풀·가격 없음) |
 
-- CoinGecko는 값이 없을 때 null 대신 **0**을 주는 경우가 많다. 따라서 `transaction_value_usd`, `average_entry_value_usd`, `total_entry_value_usd`의 0은 **누락**으로 처리한다.
+- CoinGecko `m_nav`는 우리가 정의한 mNAV와 다르다(F1). 지표는 자체 계산하고 CG 값은 참고용으로만 저장한다.
+- 누락값은 기업 목록과 거래내역에서 **0**, 엔티티에서 **null**로 온다(F3). `transaction_value_usd`, `average_entry_value_usd`, `total_entry_value_usd`, `m_nav`의 0과 null은 모두 **누락**으로 처리한다.
+- SOL 보유 기업 24개는 모두 `symbol`(`FWDI.US` 형식)로 `/entities/list`의 `id`와 1:1로 매핑된다.
 - 거래내역 `date`는 매입일이고 공시는 더 늦다. 예: FWDI의 2026-08-03 매입은 2026-08-12 보도자료, DFDV의 2026-10-19 매입은 2026-10-26 보도자료 → as-of 규칙 필요(§5.6).
 - FWDI·DFDV는 CoinGecko만으로 평균원가를 알 수 없다 → 공시에서 보완(§5.3).
 
@@ -93,15 +100,17 @@ SOL 보유 상장사 4–6개를 중심으로 매입 공시, 장마감 주가, �
 
 | 데이터 | 엔드포인트 | 용도 | 주기 | 주의 |
 |---|---|---|---|---|
-| SOL 보유 기업 목록 | `/companies/public_treasury/solana` | 유니버스, 총 보유량, 원가 합계 | 매 실행 | `entity_id`가 응답에 없음 → `symbol`로 `/entities/list`와 매핑(`config/companies.yaml`에 고정) |
-| 기업 스냅샷 | `/public_treasury/{entity_id}?holding_amount_change=7d,30d,90d` | `m_nav`, `amount_per_share`, 평균원가, 미실현손익 | 매 실행 | `m_nav`는 현재값만 제공 → **매 실행 스냅샷으로 자체 이력 생성** |
-| 보유량 이력 | `/public_treasury/{entity_id}/solana/holding_chart?days=max&include_empty_intervals=true` | 일별 보유량 계단 함수 | 매 실행 | `days=max`는 Analyst 이상. 키 없음·Demo는 최대 365일 |
-| 매입 내역 | `/public_treasury/{entity_id}/transaction_history?coin_ids=solana&per_page=250&order=date_asc` | 매입일, 수량, 금액, `holding_balance`, `average_entry_value_usd`, 공시 `source_url` | 매 실행 | `page>1`은 Analyst 이상. 날짜는 거래일이고 공시일과 다름(§5.6). 금액·원가의 0은 누락 |
-| SOL 시간봉 | `/coins/solana/market_chart/range?interval=hourly` | 미국 장마감 시각의 SOL 가격 | 매 실행(최근 3일 재조회) | 요청당 최대 100일. 값이 최대 2일까지 수정됨 |
-| SOL·BTC 일봉 | `/coins/{id}/market_chart/range?interval=daily` | LightGBM 학습(2020년부터) | 매 실행(증분) | 00:00 UTC 기준, 전날 값은 00:35 UTC 이후 확정 |
-| SOL OHLC | `/coins/solana/ohlc/range?interval=daily` | 실현변동성(Parkinson) | 매 실행 | Analyst 이상. 요청당 180일 |
-| Solana 생태계 | `/coins/markets?category=solana-ecosystem` | "Solana token price" 패널, 생태계 강도 공변량 | 매 실행 | 카테고리 ID는 Day 1에 `/coins/categories/list`로 확인 |
-| 시장 전체 | `/global` | 시장 체제 피처 | 매 실행 | 현재값 → 스냅샷으로 이력화 |
+| SOL 보유 기업 목록 | `/companies/public_treasury/solana` | 유니버스, 총 보유량, 원가 합계 | 매 실행 | `entity_id`가 응답에 없음 → `symbol`로 `/entities/list`와 매핑(24/24 일치 확인, `config/companies.yaml`에 고정). `total_entry_value_usd` 0은 누락 |
+| 기업 스냅샷 | `/public_treasury/{entity_id}?holding_amount_change=7d,30d,90d` | `amount`, 평균원가, 미실현손익, `figi`. `m_nav`·`amount_per_share`는 참고값 | 매 실행 | 현재값만 제공 → 매 실행 스냅샷으로 이력 생성. `m_nav`는 정의가 다름(F1), 역산 주식수는 오래된 값(F4). 누락은 null |
+| 보유량 이력 | `/public_treasury/{entity_id}/solana/holding_chart?days=max&include_empty_intervals=true` | **검증용.** 일별 보유량 계단 함수 | 매 실행 | 거래내역 `holding_balance`와 같은 값이다(F5). `holding_value_in_usd`는 2026-09-05부터 0이라 쓰지 않는다(F2). `days=max`는 Analyst 이상 |
+| 매입 내역 | `/public_treasury/{entity_id}/transaction_history?coin_ids=solana&per_page=250&order=date_asc&page=N` | **보유량 이력의 원천.** 거래일, `buy`/`sell`, 수량, 금액, `holding_balance`, 평균원가, 공시 `source_url` | 매 실행 | 페이지 메타가 없음 → 받은 건수 < `per_page`일 때까지 반복(F9). 잔고가 순변화보다 크게 바뀌는 행이 있음 → 잔고 기준, 차이는 `unattributed_change`(F6). 금액·원가 0은 누락(96건 중 44건) |
+| SOL 시간봉 | `/coins/solana/market_chart/range?interval=hourly` | 미국 장마감 시각의 SOL 가격 | 매 실행(최근 3일 재조회) | 요청당 최대 100일(2,400행 확인, 모두 정각). 값이 최대 2일까지 수정됨 |
+| SOL·BTC 일봉 | `/coins/{id}/market_chart/range?interval=daily` | LightGBM 학습(2020년부터) | 매 실행(증분) | 00:00 UTC 기준, 전날 값은 00:35 UTC 이후 확정. SOL 2020-04-10~ 2,432행을 1회에 받음 |
+| SOL OHLC | `/coins/solana/ohlc/range?interval=daily` | 실현변동성(Parkinson) | 매 실행 | Analyst 이상. 요청당 180일. **ts는 봉 마감 시각**(F15) |
+| Solana 생태계 | `/coins/markets?category=solana-ecosystem` | "Solana token price" 패널, 생태계 강도 공변량 | 매 실행 | 카테고리 ID 확인함. 1페이지 250행을 넘으므로 상위 250개만 사용 |
+| 시장 전체 | `/global` | 시장 체제 피처(시총, 도미넌스, `fear_and_greed_index`) | 매 실행 | 현재값 → 스냅샷으로 이력화(F16) |
+
+트레저리 엔드포인트는 서버 캐시가 300초다. 5분보다 자주 호출해도 새 값이 나오지 않는다(카탈로그 §1).
 
 #### 가격을 어느 간격으로 모을 수 있나
 
@@ -129,7 +138,7 @@ SOL 보유 상장사 4–6개를 중심으로 매입 공시, 장마감 주가, �
 
 | 값 | 1순위 | 2순위 | 3순위 |
 |---|---|---|---|
-| 발행주식수 | SEC `data.sec.gov/api/xbrl/companyfacts/CIK##########.json`의 `dei:EntityCommonStockSharesOutstanding` (as-of = `filed`일) | CoinGecko `amount / amount_per_share` 스냅샷 | `core.manual_shares`(8-K·보도자료의 ATM 발행·자사주 매입. `source_url` 필수) |
+| 발행주식수 | SEC `data.sec.gov/api/xbrl/companyfacts/CIK##########.json`의 `dei:EntityCommonStockSharesOutstanding` (as-of = `filed`일) | yfinance `fast_info.shares` 스냅샷(현재값만 제공). CoinGecko `amount / amount_per_share`는 오래된 값일 수 있어 비교용(F4: DFDV 32.6M vs 40.05M) | `core.manual_shares`(8-K·보도자료의 ATM 발행·자사주 매입. `source_url` 필수) |
 | 평균 원가 | CoinGecko 엔티티 `average_entry_value_usd`(0·null이 아닐 때) | 거래내역 `average_entry_value_usd` 또는 `Σtransaction_value_usd / Σholding_net_change`(0인 행 제외. 제외 비율 기록) | `core.manual_cost_basis`(10-Q·보도자료 평균 매입가, `as_of`·`source_url` 필수). **FWDI·DFDV는 사실상 이 경로가 기본** |
 | 부채·현금(EV 기반 mNAV, P2) | SEC XBRL `us-gaap` 부채·현금 항목 | – | 수동 |
 
@@ -140,10 +149,12 @@ SOL 보유 상장사 4–6개를 중심으로 매입 공시, 장마감 주가, �
 
 | 데이터 | 방법 | 의미 |
 |---|---|---|
-| DAT 토큰화 주식(xStocks) | CoinGecko 코인(`dfdv-xstock` 등) + 온체인 `/onchain/networks/solana/tokens/{mint}/pools`, `/onchain/networks/solana/pools/{pool}/ohlcv/minute?aggregate=1` | **주말·장외 24/7 DAT 가격** → "주말 implied mNAV"와 나스닥 종가 대비 괴리. 코어 티커별 xStock 존재 여부는 Day 1에 `xstocks-ecosystem` 카테고리로 확인 |
-| DAT 발행 LST | 온체인 토큰 가격(dfdvSOL 등) | LST/SOL 환율 상승분 = 스테이킹 수익 → 트레저리 수익률 보조 지표 |
-| 홀더 추이(선택) | 온체인 holders 차트(Analyst) | 토큰화 주식 보유자 저변 |
-| 직접 검증(P2) | Solana RPC로 LST stake pool 계정 조회 | 공시 보유량의 일부를 온체인에서 교차 확인 |
+| DAT 토큰화 주식(xStocks) | **DFDVx만 해당**(mint `Xs2yquAgsHByNzx68WJC55WHjHBvG9JsMB7CWjTLyPy`). 온체인 `/tokens/{mint}/pools`로 풀을 고르고 `/pools/{pool}/ohlcv/minute?aggregate=1&token={mint}`로 수집. 백필은 `before_timestamp`로 183일 단위 | **주말·장외 24/7 DFDV 가격** → "주말 implied mNAV"와 나스닥 종가 대비 괴리. 12/4 DFDVx $2.11 vs 종가 $2.13. 유동성이 작아(풀 reserve 합계 $47k, DEX 24시간 거래량 $4.5k) 유동성과 마지막 거래 시각을 함께 표시한다. FWDI·UPXI는 xStock이 없고 HSDTx는 풀이 없다(F10) |
+| DAT 발행 LST | **Solana RPC**: `getAccountInfo`로 stake pool 계정의 `total_lamports / pool_token_supply`를 읽는다(P1). 대상 mint는 dfdvSOL `sctmB7GPi5L2Q5G9tUSzXvhZ4YiDMEGcRov9KfArQpx`, fwdSOL `cPQPBN7WubB3zyQDpzTK2ormx1BMdAym9xkrYUJsctm` | LST/SOL 환율 상승분 = 스테이킹 수익 → 트레저리 수익률 보조 지표. CoinGecko 집계 가격은 10/19 이후 멈춰 있고 DEX 거래가 거의 없어 가격으로는 환율을 구할 수 없다(F11). **검증 필요**: 각 LST의 stake pool 주소와 프로그램(SPL Stake Pool 또는 Sanctum) |
+| 홀더 추이(선택) | `/tokens/{mint}/holders_chart`(기본 7일, 약 30분 간격, ISO 시각) + `/tokens/{mint}/info`의 `holders.count` 스냅샷 | 토큰화 주식 보유자 저변. DFDVx 4,510명, 상위 10명이 98.6% |
+| 직접 검증(P2) | LST stake pool 잔고와 공시 보유량 비교 | 공시 보유량의 일부를 온체인에서 교차 확인 |
+
+온체인 응답의 숫자는 문자열이고(F13), OHLCV는 내림차순·Unix 초 단위다(F12).
 
 ### 5.5 시각 정렬
 
@@ -155,10 +166,10 @@ SOL 보유 상장사 4–6개를 중심으로 매입 공시, 장마감 주가, �
 
 | 값 | 사용 가능 시각(`available_at`) |
 |---|---|
-| 보유량·원가(과거 백필) | **공시일 다음 거래일**. 공시일은 `source_url`에서 파싱한다(예: GlobeNewswire URL의 `/YYYY/MM/DD/`). 파싱하지 못하면 거래일 + 10영업일(관측된 최대 지연 9일). 공시일 < 거래일이면 품질 오류로 기록 |
+| 보유량·원가(과거 백필) | **공시일 다음 거래일**. 공시일은 아래 순서로 정하고 출처를 `announced_date_source`에 기록한다. ① `source_url`의 `/YYYY/MM/DD/` 파싱(GlobeNewswire만 해당, 96건 중 25건, F7) ② SEC `data.sec.gov/submissions/CIK##########.json`에서 거래일 이후 14일 안에 제출된 첫 8-K의 `filingDate`(**검증 필요**: 매입과 무관한 8-K를 고를 수 있다) ③ 둘 다 없으면 거래일 + 10영업일(관측된 최대 지연 9일). 공시일 < 거래일이면 품질 오류로 기록 |
 | 보유량·원가(라이브) | 수집기가 처음 관측한 `first_seen_at` |
 | SEC 주식수 | `filed` 다음 거래일 |
-| CoinGecko `m_nav` 스냅샷 | `fetched_at` |
+| CoinGecko `m_nav` 스냅샷(참고용) | `fetched_at` |
 | 주가·SOL | 해당 거래일 장마감 이후 |
 
 백테스트와 예측 입력은 `available_at <= 원점 시각`인 값만 쓴다. 이를 위반하면 실패하는 테스트를 둔다.
@@ -185,13 +196,14 @@ SOL 보유 상장사 4–6개를 중심으로 매입 공시, 장마감 주가, �
 | 스키마.테이블 | 기본 키 / 제약 | 핵심 컬럼 |
 |---|---|---|
 | `core.companies` | PK `entity_id`; UNIQUE `ticker` | `cik`, `exchange`, `country`, `pivot_date`, `xstock_mint`, `lst_mint`, `cohort`(core/display/case) |
-| `core.treasury_transactions` | PK `(entity_id, coin_id, tx_date, holding_balance)` | `type`, `holding_net_change`, `value_usd NULL`, `avg_entry_usd NULL`, `source_url`, `announced_date`, `available_at`, `raw_id` |
-| `core.treasury_snapshots` | PK `(entity_id, coin_id, fetched_at)` | `amount`, `amount_per_share`, `m_nav`, `avg_entry_usd`, `current_value_usd`, `raw_id` |
+| `core.treasury_transactions` | PK `(entity_id, coin_id, tx_date, holding_balance)` | `type`(buy/sell), `holding_net_change`, `unattributed_change`(잔고 변화 − 순변화, F6), `value_usd NULL`, `avg_entry_usd NULL`, `source_url`, `announced_date`, `announced_date_source`, `available_at`, `raw_id` |
+| `core.treasury_snapshots` | PK `(entity_id, coin_id, fetched_at)` | `amount`, `amount_per_share`, `cg_m_nav NULL`(참고용, F1), `cg_nav_per_share`, `avg_entry_usd NULL`, `current_value_usd`, `raw_id` |
+| `core.market_snapshots` | PK `fetched_at` | `/global`의 총 시가총액, BTC·SOL 도미넌스, `fear_greed_value`, `raw_id` |
 | `core.equity_prices_daily` | PK `(ticker, session_date)` | `open`, `high`, `low`, `close`, `volume`, `source`, `available_at` |
 | `core.shares_outstanding` | PK `(ticker, as_of, source)` | `shares`, `filed_at`, `available_at`, `source_url` |
 | `core.manual_cost_basis`, `core.manual_shares` | PK `(ticker, as_of)` | `value`, `source_url NOT NULL`, `entered_by` |
 | `core.coin_prices` | PK `(coin_id, series, source_ts)` | USD 가격, 수집 시각, 원본 ID. `series`로 실시간 스냅샷·5분·시간·일 단위 종합가격을 구분. 시총·24시간 거래량은 제공 시 저장 |
-| `core.coin_ohlc_daily` | PK `(coin_id, day)` | `open`, `high`, `low`, `close` |
+| `core.coin_ohlc_daily` | PK `(coin_id, day)` | `open`, `high`, `low`, `close`. API ts는 봉 마감 시각이므로 `day = ts − 1일`(F15) |
 | `core.onchain_ohlcv` | PK `(network, pool_address, token_mint, timeframe, ts)` | `o`, `h`, `l`, `c`, `volume_usd`, `token_mint` |
 | `mart.features_daily` | PK `(entity_id, session_date)` | §7의 모든 지표 + 품질 플래그 |
 | `mart.risk_daily` | PK `(entity_id, session_date)` | 구성요소 점수, 종합 점수, 가중치 버전 |
@@ -257,7 +269,7 @@ LEFT JOIN LATERAL (
 |---|---|---|
 | NAV | `H × S` | SOL 보유분 가치 |
 | 시가총액 | `P × N` | |
-| mNAV | `P·N / (H·S)` | 1 초과면 프리미엄, 1 미만이면 디스카운트. CoinGecko `m_nav` 스냅샷과의 차이를 품질 지표로 기록 |
+| mNAV | `P·N / (H·S)` | 1 초과면 프리미엄, 1 미만이면 디스카운트. CoinGecko `m_nav`는 정의가 달라(F1) 비교 기준으로 쓰지 않고 참고값으로만 표시 |
 | SOL/주 | `H / N` | 희석·매입이 주주에게 accretive한지 |
 | 레버리지 β (30·60·90일) | `Cov(r_P, r_S) / Var(r_S)`, 로그수익률, 장마감 정렬 | "SOL 대비 몇 배 레버리지처럼 움직였나". mNAV가 일정하면 이론값 1이고, 1 초과분은 프리미엄의 경기순응성 |
 | 하방 β | `r_S < 0`인 날만으로 추정한 β | 하락장 증폭 |
@@ -291,7 +303,7 @@ Chronos-2는 `df`와 `future_df`에 **모두** 있는 컬럼을 known-future 공
 | 역할 | 변수 | 미래값 |
 |---|---|---|
 | **타깃** | `log(P)` | Chronos-2 |
-| **past-only** | mNAV, 60일 β, 하방 β, 주가 실현변동성, 주식 거래량(log), xStock 괴리 | 넣지 않는다. 모두 P의 함수라서, 미래 mNAV·SOL·H/N을 주면 `P = mNAV·H·S/N`로 결정된다 → Chronos-2가 LightGBM의 mNAV 예측을 되풀이할 뿐이다 |
+| **past-only** | mNAV, 60일 β, 하방 β, 주가 실현변동성, 주식 거래량(log), xStock 괴리(DFDV만) | 넣지 않는다. 모두 P의 함수라서, 미래 mNAV·SOL·H/N을 주면 `P = mNAV·H·S/N`로 결정된다 → Chronos-2가 LightGBM의 mNAV 예측을 되풀이할 뿐이다 |
 | **known-future: SOL 시장** | `log(S)`, SOL 20일 실현변동성 | **LightGBM 분위 예측**(§8.2) 또는 고정 스트레스 시나리오 |
 | **known-future: SOL 파생** | 원가 여유 `1 − C/S`, 미실현 손익률 | SOL 경로와 마지막 C로 결정론적 계산 |
 | **known-future: 기업 상태** | SOL/주 `H/N`, 평균원가 `C` | 마지막 값 유지. 공시 이벤트로 바뀌는 계단 함수이고 이벤트가 수십 건뿐이라 LightGBM으로 예측하기 어렵다. "추가 매입 X SOL"은 시나리오 옵션 |
@@ -419,7 +431,10 @@ flowchart LR
 | SOL 최신 시각 2시간 이내 | 전체 게시 중단 |
 | 코어 기업 주가가 최근 거래일까지 있음 | 해당 기업 stale, 예측 생략 |
 | 보유량 ≥ 0, 주식수 존재, mNAV ∈ [0.05, 20] | 해당 기업 제외, 사유 표시 |
-| 자체 mNAV와 CoinGecko `m_nav` 차이 > 25% | 경고 배지(정의 차이일 수 있어 차단하지 않음) |
+| 자체 mNAV와 CoinGecko `m_nav` 차이 | 기록만 한다. CoinGecko 값은 정의가 달라(F1) 경고 기준으로 쓰지 않는다 |
+| 거래내역 잔고와 `holding_chart`의 불일치, `unattributed_change` ≠ 0 | 경고 배지. 거래내역 잔고를 기준으로 계산 |
+| 주식수 소스 간 차이 > 10% | 경고 배지와 소스별 값 표시 |
+| xStock 풀 reserve < $5k 또는 마지막 거래 > 24시간 전 | 해당 시점의 주말 implied mNAV 미표시 |
 | 예측 분위 단조성, NaN 없음 | 예측 미게시 |
 
 ### 10.4 키 만료 후 (2027-01-01~)
@@ -435,7 +450,7 @@ Analyst 접근은 2026-12-31에 끝난다. Demo로 내려가면 `holding_chart`�
 | **Overview** | 현재 SOL 가격(라이브), 상장사 총 보유 SOL, 리스크 테이블(보유량, 평균원가, 원가 여유, mNAV, β60, 희석, 리스크 점수, 20일 기본 시나리오 mNAV 중앙값, 스파크라인) | `mart.risk_daily`, `ml.dat_forecasts`, `/api/live` |
 | **Company** | 주가 vs NAV/주, mNAV 이력, 보유량 계단 차트와 **매입 마커**(클릭 시 공시 `source_url`), SOL 가격 vs 평균원가선, 롤링 β, 예측 팬차트(주가·mNAV), **SOL 시나리오 슬라이더**(사전 계산된 그리드) | `mart.features_daily`, `core.treasury_transactions`, `ml.dat_forecasts` |
 | **Stress test** | 기업 × SOL 시나리오 매트릭스 | `ml.dat_forecasts` |
-| **Onchain (Solana)** | xStock 24/7 가격 vs 나스닥 종가(주말 괴리), LST/SOL 환율, Solana 생태계 토큰 가격 | `core.onchain_ohlcv`, `/api/live` |
+| **Onchain (Solana)** | DFDVx 24/7 가격 vs 나스닥 종가(주말 괴리, 풀 유동성 함께 표시), LST/SOL 환율(RPC, P1), Solana 생태계 토큰 가격 | `core.onchain_ohlcv`, `/api/live` |
 | **Methodology & Track record** | 지표 정의, 리스크 가중치, 비교군 백테스트(oracle 포함), 라이브 채점, 데이터 품질과 소스별 최신 시각 | `ml.backtest_metrics`, `ml.forecast_scores`, `ops.builds` |
 
 - 모든 화면 하단에 CoinGecko 출처 표기와 "not financial advice" 문구를 둔다.
@@ -473,6 +488,9 @@ Analyst 접근은 2026-12-31에 끝난다. Demo로 내려가면 `holding_chart`�
 | yfinance 차단 | 일일 갱신 실패 | 어댑터 2순위로 자동 전환 |
 | 생존 편향(SKYA 등) | 백테스트 과대평가 | 이탈 기업 포함, 이탈 이후 제외 사유 표시 |
 | 수집기 중단·얇은 풀의 무거래 구간 | 분 단위 시계열에 공백 | 마지막 관측 시각·풀 주소·데이터 간격을 표시하고 실제 응답에서 복구 가능한 구간만 백필 |
+| CoinGecko 파생 필드 결함(`m_nav` 정의 차이, `holding_value_in_usd` 0) | 잘못된 mNAV·NAV 표시 | 원천값(보유량·가격·주식수)으로 자체 계산. 주 1회 probe로 결함 상태 재확인 |
+| xStock 유동성 부족(DFDVx 풀 reserve 합계 $47k) | 주말 가격이 소수 거래에 좌우됨 | 유동성·마지막 거래 시각 표시, 임계값 미만이면 미표시(§10.3) |
+| 공시일 확인 불가(URL 파싱 25/96건) | as-of 지연 과소·과대 추정 | 8-K 제출일 매칭, 실패 시 고정 지연. 출처별 건수를 Methodology에 표시 |
 | Chronos 버전 | API 변경 | `<3` 고정, 모델 revision을 `ml.model_runs`에 기록 |
 
 ---
@@ -484,6 +502,8 @@ Analyst 접근은 2026-12-31에 끝난다. Demo로 내려가면 `holding_chart`�
 - CoinGecko 트레저리 API: https://docs.coingecko.com/reference/public-treasury-entity, https://docs.coingecko.com/reference/public-treasury-entity-chart, https://docs.coingecko.com/reference/public-treasury-transaction-history, https://docs.coingecko.com/reference/companies-public-treasury, https://docs.coingecko.com/reference/entities-list
 - CoinGecko 가격 API 세분도: https://docs.coingecko.com/reference/coins-id-market-chart-range, https://docs.coingecko.com/reference/coins-id-ohlc-range
 - 실제 응답 확인(키 없이 호출): `/companies/public_treasury/solana`, `/entities/list?entity_type=company`, `/public_treasury/{defi-dev, forward-industries}`, 각각의 `/solana/holding_chart?days=365`와 `/transaction_history?coin_ids=solana`. 키 없는 호출은 몇 번 만에 429가 나므로 개발에도 키를 사용할 것
+- Analyst 키 실측(68회, 전부 200): 트레저리 7개 기업 전체 이력, SOL·BTC 시세·OHLC, 카테고리 시장, xStock·LST 온체인. 결과와 발견 F1–F17은 [`coingecko-api-catalog.md`](coingecko-api-catalog.md). 재실행: `python3 scripts/probe_coingecko.py`
+- 주가 소스: yfinance로 DFDV·FWDI·UPXI·HSDT·KIDZ의 12/4 종가와 주식수 수신(로컬 macOS. GitHub runner는 미확인)
 - Chronos-2: https://huggingface.co/amazon/chronos-2, https://github.com/amazon-science/chronos-forecasting, https://arxiv.org/abs/2510.15821
 - DFDVx: https://www.coingecko.com/en/coins/dfdv-xstock / dfdvSOL: https://www.theblock.co/post/356137/defi-development-corp-taps-liquid-staking
 - SEC EDGAR 접근 규칙: https://www.sec.gov/os/accessing-edgar-data
