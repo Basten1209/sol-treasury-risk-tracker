@@ -403,7 +403,7 @@ flowchart LR
 | 정규화·지표·예측 | Neon PostgreSQL | 배치가 기록 | – |
 | 대시보드 | Vercel (Next.js App Router, 서버 컴포넌트) | 요청 시 렌더링, `revalidate: 300` | `DATABASE_URL_READONLY`(dashboard_ro), `COINGECKO_API_KEY` (서버 전용) |
 | 실시간 가격 | Vercel 서버 라우트 `/api/live` | 브라우저 요청, 60초 캐시 | 위와 동일. 브라우저에는 키를 전달하지 않음 |
-| 로컬 개발 | 개발자 PC + Docker Compose | `uv run datrisk ...`, `pnpm dev` | `.env`(커밋 금지) |
+| 로컬 개발 | 개발자 PC + Docker Compose | `uv run datrisk ...`, `npm run dev`(`web/`) | `.env`(커밋 금지) |
 
 **GitHub Actions 세부 설정**
 
