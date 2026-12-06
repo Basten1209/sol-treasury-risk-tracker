@@ -76,8 +76,9 @@ Analyst 키로 엔티티·보유 차트(`days=max`)·거래내역(전체 페이�
 |---|---|---|---|---|
 | 종가 (12/4) | $2.13 | $3.30 | $0.421 | $1.45 |
 | CoinGecko `m_nav` | 0.86 | 0.47 | 1.77 | null |
+| 차입금 / 우선주 / 현금 (SEC 10-Q, 기준일) | $121.0M / $11.3M / $11.2M (9/30) | $117.5M / – / $11.0M (6/30) | $220.7M / – / $6.4M (9/30) | 0 / – / $1.1M (9/30) |
 | 시가총액 기준 mNAV (종가 × yfinance 주식수 / 보유 가치) | 0.54 | 0.51 | 0.28 | 0.72 |
-| **EV 기준 mNAV** (yfinance `totalDebt`·`totalCash`, 참고) | **1.22** | 0.70 | **1.90** | 0.72 |
+| **EV 기준 mNAV** | **1.30** | **0.71** | **1.90** | 0.72 |
 | CG 역산 주식수 / yfinance 주식수 | 32.6M / 40.05M | 76.3M / 81.4M | 88.2M / 88.9M | 65.1M / 62.9M |
 | 엔티티 `average_entry_value_usd` | null | null | $149.71 | $220.44 |
 | 거래 건수 / 최초 거래일 | 37 / 2025-04-08 | 10 / 2025-09-15 | 12 / 2025-04-29 | 4 / 2025-09-22 |
@@ -85,10 +86,12 @@ Analyst 키로 엔티티·보유 차트(`days=max`)·거래내역(전체 페이�
 | xStock | DFDVx(사용 가능) | 없음 | 없음 | HSDTx(풀·가격 없음) |
 
 - CoinGecko `m_nav`는 시가총액 기준과도, EV 기준과도 일관되게 맞지 않는다. FWDI는 시가총액 기준, UPXI는 EV 기준에 가깝고, DFDV는 어느 쪽과도 다르다(F1). 지표는 자체 계산하고 CG 값은 참고용으로만 저장한다.
-- 부채가 큰 기업은 두 mNAV가 크게 다르다. UPXI는 시가총액 기준 0.28, EV 기준 1.90이다. KIDZ는 현금이 시가총액과 부채의 합보다 많아 EV가 음수(−$10.1M)이므로 mNAV를 표시하지 않는다(§10.3).
+- 부채가 큰 기업은 두 mNAV가 크게 다르다. UPXI는 시가총액 기준 0.28, EV 기준 1.90이다. KIDZ는 현금이 시가총액과 부채의 합보다 많아 EV가 음수(약 −$11M)이므로 mNAV를 표시하지 않는다(§10.3).
+- FWDI의 관계사 차입금 $105M은 회사 자체 XBRL 태그로 공시되어 SEC companyfacts에 없다. yfinance `totalDebt`와 비교해 발견했고 10-Q 본문에서 확인했다(§5.3).
+- 기업별 CIK, XBRL 태그, xStock·LST 주소는 [`config/companies.yaml`](../config/companies.yaml)에 고정했다.
 - 누락값은 기업 목록과 거래내역에서 **0**, 엔티티에서 **null**로 온다(F3). `transaction_value_usd`, `average_entry_value_usd`, `total_entry_value_usd`, `m_nav`의 0과 null은 모두 **누락**으로 처리한다.
 - SOL 보유 기업 24개는 모두 `symbol`(`FWDI.US` 형식)로 `/entities/list`의 `id`와 1:1로 매핑된다.
-- 거래내역 `date`는 매입일이고 공시는 더 늦다. 예: FWDI의 2026-08-03 매입은 2026-08-12 보도자료, DFDV의 2026-10-19 매입은 2026-10-26 보도자료 → as-of 규칙 필요(§5.6).
+- 거래내역 `date`는 대부분 공시일과 같다. URL에서 날짜를 읽을 수 있는 25건 중 22건이 같은 날이다. 늦게 공시된 경우는 3건이다: FWDI 2026-06-30 → 07-01(1일), DFDV 2026-10-19 → 10-26(7일), FWDI 2026-08-03 → 08-12(9일). 늦게 공시되는 경우가 있으므로 as-of 규칙이 필요하다(§5.6).
 - FWDI·DFDV는 CoinGecko만으로 평균원가를 알 수 없다 → 공시에서 보완(§5.3).
 
 ---
@@ -143,11 +146,12 @@ Analyst 키로 엔티티·보유 차트(`days=max`)·거래내역(전체 페이�
 |---|---|---|---|
 | 발행주식수 | SEC `data.sec.gov/api/xbrl/companyfacts/CIK##########.json`의 `dei:EntityCommonStockSharesOutstanding` (as-of = `filed`일) | yfinance `fast_info.shares` 스냅샷(현재값만 제공). CoinGecko `amount / amount_per_share`는 오래된 값일 수 있어 비교용(F4: DFDV 32.6M vs 40.05M) | `core.manual_shares`(8-K·보도자료의 ATM 발행·자사주 매입. `source_url` 필수) |
 | 평균 원가 | CoinGecko 엔티티 `average_entry_value_usd`(0·null이 아닐 때) | 거래내역 `average_entry_value_usd` 또는 `Σtransaction_value_usd / Σholding_net_change`(0인 행 제외. 제외 비율 기록) | `core.manual_cost_basis`(10-Q·보도자료 평균 매입가, `as_of`·`source_url` 필수). **FWDI·DFDV는 사실상 이 경로가 기본** |
-| **부채·우선주·현금(EV, P0)** | SEC XBRL `us-gaap`(10-Q·10-K, as-of = `filed`일). 기업마다 쓰는 태그가 달라 `companies.yaml`에 기업별 태그를 고정한다. 후보: 차입금 `LongTermDebt`, `LongTermDebtNoncurrent`, `DebtCurrent`, `ConvertibleNotesPayable`, `ConvertibleDebtNoncurrent`, `NotesPayable` / 우선주 `PreferredStockValue` / 현금 `CashAndCashEquivalentsAtCarryingValue`. 디지털 자산은 현금에 넣지 않는다 | yfinance `totalDebt`·`totalCash` 스냅샷(현재값만 제공, 비교용) | `core.manual_balance_sheet`(분기 사이의 전환사채 발행·상환을 8-K·보도자료에서 입력. `source_url` 필수) |
+| **부채·우선주·현금(EV, P0)** | SEC XBRL companyfacts(10-Q·10-K, as-of = `filed`일). 기업별 태그는 `config/companies.yaml`에 고정했다(2026-12-07 확인). 디지털 자산은 현금에 넣지 않는다. 같은 금액의 파생자산과 상계되는 파생부채(DFDV $225.9M)는 부채에 넣지 않는다 | yfinance `totalDebt`·`totalCash` 스냅샷(현재값만 제공). SEC 합계와 10% 넘게 다르면 10-Q 본문을 확인한다 | `core.manual_balance_sheet`: companyfacts에 없는 회사 자체 태그 항목(FWDI 관계사 차입금 $105M)과 분기 사이의 전환사채 발행·상환. `companies.yaml`의 `manual_balance_sheet`에서 적재하며 `source_url` 필수 |
 
 - SEC는 연락처가 포함된 User-Agent를 요구한다. `SEC_USER_AGENT` 환경변수로 받고 **repo에 하드코딩하지 않는다**. 요청은 초당 10회 이하로 제한한다.
 - 주식수는 분기 공시 사이에 ATM 발행·자사주 매입으로 크게 변할 수 있다. 이것이 **가장 큰 데이터 품질 위험**이며, 세 소스 간 차이를 품질 지표로 노출한다.
-- 부채도 분기 공시 사이에 전환사채 발행으로 크게 변할 수 있다. 8-K로 확인한 발행·상환은 수동 입력하고, 화면에 부채·현금 기준일을 표시한다. **검증 필요(Day 2)**: 코어 4개 기업의 XBRL 태그를 확정하고 yfinance 값과 대조한다.
+- 부채도 분기 공시 사이에 전환사채 발행으로 크게 변할 수 있다. 8-K로 확인한 발행·상환은 수동 입력하고, 화면에 부채·현금 기준일을 표시한다. 2026-12-07 기준 최신 대차대조표는 FWDI만 2026-06-30(회계연도 9월 말, FY2026 10-K 미제출)이고 나머지 코어 기업은 2026-09-30이다.
+- **SEC companyfacts에는 표준 택소노미 태그만 들어 있다.** 회사가 자체 정의한 태그로 공시한 부채는 빠지므로 yfinance와의 대조가 필요하다. STKE는 IFRS·CAD로 공시하고 최신 값이 2025-12-31이라 EV를 계산하지 않는다.
 
 ### 5.4 Solana 온체인 (해커톤 필수 요건)
 
@@ -170,7 +174,7 @@ Analyst 키로 엔티티·보유 차트(`days=max`)·거래내역(전체 페이�
 
 | 값 | 사용 가능 시각(`available_at`) |
 |---|---|
-| 보유량·원가(과거 백필) | **공시일 다음 거래일**. 공시일은 아래 순서로 정하고 출처를 `announced_date_source`에 기록한다. ① `source_url`의 `/YYYY/MM/DD/` 파싱(GlobeNewswire만 해당, 96건 중 25건, F7) ② SEC `data.sec.gov/submissions/CIK##########.json`에서 거래일 이후 14일 안에 제출된 첫 8-K의 `filingDate`(**검증 필요**: 매입과 무관한 8-K를 고를 수 있다) ③ 둘 다 없으면 거래일 + 10영업일(관측된 최대 지연 9일). 공시일 < 거래일이면 품질 오류로 기록 |
+| 보유량·원가(과거 백필) | **공시일 다음 거래일**. 공시일은 아래 순서로 정하고 출처를 `announced_date_source`에 기록한다. ① `source_url`의 `/YYYY/MM/DD/` 파싱(GlobeNewswire만 해당, 96건 중 25건, F7) ② SEC `data.sec.gov/submissions/CIK##########.json`에서 거래일 이후 14일 안에 제출된 첫 8-K(외국 기업은 6-K)의 `filingDate`. 96건 중 65건이 매칭된다. URL 날짜가 있는 24건과 비교하면 16건이 같은 날, 19건이 ±1일 이내다. 8-K가 URL 날짜보다 이른 경우가 1건 있어(매입과 무관한 8-K) ①을 우선한다 ③ 둘 다 없으면 거래일 + 10영업일(관측된 최대 지연 9일). SEC 등록 전인 STKE의 거래 16건이 여기에 해당한다. 공시일 < 거래일이면 품질 오류로 기록 |
 | 보유량·원가(라이브) | 수집기가 처음 관측한 `first_seen_at` |
 | SEC 주식수 | `filed` 다음 거래일 |
 | SEC 부채·우선주·현금 | `filed` 다음 거래일. 수동 입력은 공시일 다음 거래일 |
@@ -515,7 +519,7 @@ Analyst 접근은 2026-12-31에 끝난다. Demo로 내려가면 `holding_chart`�
 - 실제 응답 확인(키 없이 호출): `/companies/public_treasury/solana`, `/entities/list?entity_type=company`, `/public_treasury/{defi-dev, forward-industries}`, 각각의 `/solana/holding_chart?days=365`와 `/transaction_history?coin_ids=solana`. 키 없는 호출은 몇 번 만에 429가 나므로 개발에도 키를 사용할 것
 - Analyst 키 실측(68회, 전부 200): 트레저리 7개 기업 전체 이력, SOL·BTC 시세·OHLC, 카테고리 시장, xStock·LST 온체인. 결과와 발견 F1–F17은 [`coingecko-api-catalog.md`](coingecko-api-catalog.md). 재실행: `python3 scripts/probe_coingecko.py`
 - 주가 소스: yfinance로 DFDV·FWDI·UPXI·HSDT·KIDZ의 12/4 종가와 주식수 수신(로컬 macOS. GitHub runner는 미확인)
-- EV 기준 mNAV 예비 계산: yfinance `totalDebt`·`totalCash`로 계산(§4). SEC XBRL 값으로 다시 계산해야 한다. SEC는 연락처가 없는 User-Agent를 403으로 거부하므로 `.env`의 `SEC_USER_AGENT` 설정이 먼저 필요하다
+- SEC EDGAR 실측(`scripts/probe_sec.py`, 15회 요청 모두 200): 7개 기업 CIK, 부채·우선주·현금 태그, 8-K·6-K 매칭. 연락처가 없는 User-Agent는 403으로 거부된다. FWDI 관계사 차입금은 10-Q 본문에서 확인: https://www.sec.gov/Archives/edgar/data/38264/000168316826006270/forward_i10q-063026.htm
 - Chronos-2: https://huggingface.co/amazon/chronos-2, https://github.com/amazon-science/chronos-forecasting, https://arxiv.org/abs/2510.15821
 - DFDVx: https://www.coingecko.com/en/coins/dfdv-xstock / dfdvSOL: https://www.theblock.co/post/356137/defi-development-corp-taps-liquid-staking
 - SEC EDGAR 접근 규칙: https://www.sec.gov/os/accessing-edgar-data

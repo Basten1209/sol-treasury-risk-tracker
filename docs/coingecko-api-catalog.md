@@ -31,13 +31,13 @@
 
 | # | 발견 | 근거 | 대응 |
 |---|---|---|---|
-| F1 | **CoinGecko `m_nav`는 `시가총액 / 보유 SOL 가치`가 아니다** | 12/4 종가 × 주식수 / 보유 가치로 다시 계산하면 DFDV 0.44(CG 0.86), UPXI 0.28(CG 1.77), FWDI 0.47(CG 0.47). 주식수는 CG 역산값이며, yfinance 주식수로 계산해도 DFDV 0.54, UPXI 0.28이다. HSDT·KIDZ·SKYA는 `null` | mNAV는 EV 기준으로 자체 계산한다(계획 §7). CG 값은 `cg_m_nav`로만 저장한다. EV 가설은 일부만 맞는다. yfinance 부채·현금으로 계산한 EV 기준 mNAV는 UPXI 1.90(CG 1.77)으로 가깝지만, FWDI 0.70(CG 0.47)과 DFDV 1.22(CG 0.86)는 다르다 |
+| F1 | **CoinGecko `m_nav`는 `시가총액 / 보유 SOL 가치`가 아니다** | 12/4 종가 × 주식수 / 보유 가치로 다시 계산하면 DFDV 0.44(CG 0.86), UPXI 0.28(CG 1.77), FWDI 0.47(CG 0.47). 주식수는 CG 역산값이며, yfinance 주식수로 계산해도 DFDV 0.54, UPXI 0.28이다. HSDT·KIDZ·SKYA는 `null` | mNAV는 EV 기준으로 자체 계산한다(계획 §7). CG 값은 `cg_m_nav`로만 저장한다. EV 가설은 일부만 맞는다. SEC 10-Q 부채·현금으로 계산한 EV 기준 mNAV는 UPXI 1.90(CG 1.77)으로 가깝지만, FWDI 0.71(CG 0.47. 시가총액 기준 0.51에 가까움)과 DFDV 1.30(CG 0.86)은 다르다 |
 | F2 | **`holding_chart.holding_value_in_usd`는 2026-09-05부터 전부 0** | 7개 기업 모두 마지막 0이 아닌 값이 2026-09-04이고, 이후 93일이 0 | 사용하지 않는다. NAV는 `보유량 × SOL 가격`으로 직접 계산한다 |
 | F3 | 누락값 표기가 엔드포인트마다 다르다 | 기업 목록·거래내역은 `0.0`, 엔티티는 `null` | ETL에서 금액·원가·`m_nav`의 0과 null을 모두 NULL로 바꾼다 |
 | F4 | `amount_per_share`로 역산한 주식수는 오래된 값이다 | DFDV 32.6M주(CG) vs 40.05M주(yfinance) | 주식수 소스 순위에서 3순위로 내린다 |
 | F5 | `holding_chart`는 거래내역 `holding_balance`의 계단 함수다 | 4개 기업 거래일 84건 모두에서 차트 값과 `holding_balance`가 같다 | 보유량 이력의 원천은 거래내역으로 한다. 차트는 검증용으로만 쓴다 |
 | F6 | `holding_balance` 증가가 `holding_net_change`보다 큰 경우가 있다 | DFDV 3건. 예: 2025-09-04 직전 1,792,029 + 196,141 → 잔고 2,027,817(+39,647) | 잔고를 기준으로 삼고, 차이를 `unattributed_change`로 저장한다(스테이킹 보상일 가능성이 있다) |
-| F7 | **`source_url`에서 공시일을 파싱할 수 있는 경우는 25/96건뿐이다** | GlobeNewswire 25건만 URL에 `/YYYY/MM/DD/`가 있다. 나머지는 회사 사이트(solstrategies.io 25, defidevcorp.com 18, ir.upexi.com 11 등), sec.gov 5, 빈 값 1 | as-of 규칙에 다른 공시일 소스가 필요하다 → SEC 8-K 제출일 매칭(계획 §5.6) |
+| F7 | **`source_url`에서 공시일을 파싱할 수 있는 경우는 25/96건뿐이다** | GlobeNewswire 25건만 URL에 `/YYYY/MM/DD/`가 있다. 나머지는 회사 사이트(solstrategies.io 25, defidevcorp.com 18, ir.upexi.com 11 등), sec.gov 5, 빈 값 1 | as-of 규칙에 다른 공시일 소스가 필요하다 → SEC 8-K 제출일 매칭(계획 §5.6). 96건 중 65건이 매칭된다. URL 날짜가 있는 25건 중 22건은 거래일과 같은 날이므로, CoinGecko 거래일은 대부분 공시일이다 |
 | F8 | 거래 시각은 날짜 단위다 | `date`가 모두 00:00 UTC(ms). `type`은 `buy`/`sell`이고 sell은 `holding_net_change`가 음수 | `tx_date DATE`로 저장한다 |
 | F9 | 페이지네이션 메타데이터가 없다 | 응답 최상위는 `transactions`뿐이다. `per_page=10&page=2`가 전체 목록의 [10:20]과 일치한다 | 받은 건수가 `per_page`보다 적을 때까지 다음 페이지를 요청한다 |
 | F10 | **코어 기업 중 xStock 가격을 쓸 수 있는 곳은 DFDV뿐이다** | DFDVx $2.11–2.16, DFDV 종가 $2.13. HSDTx는 존재하지만 풀과 가격이 없다. FWDI·UPXI는 xStock이 없다. 표시 전용 기업 중에는 GLXYx·BTGOx가 있다 | 온체인 패널은 DFDVx 하나로 시작한다. 유동성이 작으므로(풀 reserve 합계 $47k, DEX 24시간 거래량 $4.5k) 화면에 유동성을 함께 표시한다 |
@@ -159,6 +159,7 @@
 |---|---|
 | yfinance(로컬 macOS) | DFDV·FWDI·UPXI·HSDT·KIDZ의 12/4 종가와 `fast_info.shares`를 받음. GitHub Actions runner에서는 아직 확인하지 않았다 |
 | 기업별 12/4 종가 | DFDV $2.13, FWDI $3.30, UPXI $0.421, HSDT $1.45, KIDZ $0.59 |
+| SEC EDGAR(`scripts/probe_sec.py`) | 7개 기업 CIK, 부채·우선주·현금 XBRL 태그, 8-K·6-K 제출일. 결과는 `config/companies.yaml`과 계획 §4, §5.3, §5.6 |
 
 ---
 

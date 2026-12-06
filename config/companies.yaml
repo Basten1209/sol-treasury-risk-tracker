@@ -1,0 +1,202 @@
+# SOL treasury companies modeled by the pipeline.
+#
+# Verified on 2026-12-07 against CoinGecko (Analyst key) and SEC EDGAR
+# (scripts/probe_coingecko.py, scripts/probe_sec.py). Other companies in
+# /companies/public_treasury/solana are shown in the dashboard without modeling.
+# See docs/implementation-plan.md sections 4, 5.3, 5.4, 5.6 and
+# docs/coingecko-api-catalog.md.
+#
+# Field notes
+#   entity_id      CoinGecko /public_treasury/{entity_id}
+#   cg_symbol      symbol in /companies/public_treasury/solana (maps to entity_id)
+#   cohort         core = metrics + forecasts; case = kept for survivorship bias;
+#                  display = metrics only; optional = include once data is complete
+#   pivot_date     first SOL transaction in CoinGecko. Models train on data after it
+#   announcement_forms  SEC forms matched to transaction dates for as-of (plan 5.6)
+#   balance_sheet  XBRL tags summed for EV = market cap + debt + preferred - cash.
+#                  Standard taxonomies only: items under company-specific tags go in
+#                  manual_balance_sheet with a source_url (loaded into
+#                  core.manual_balance_sheet). Digital assets are never cash.
+#   null           not verified yet
+
+version: 1
+verified_at: 2026-12-07
+
+companies:
+  - ticker: FWDI
+    entity_id: forward-industries
+    cg_symbol: FWDI.US
+    name: Forward Industries, Inc.
+    cohort: core
+    cik: "0000038264"
+    exchange: Nasdaq
+    country: US
+    figi: BBG020WJG333
+    fiscal_year_end: "09-30"   # FY2026 10-K not filed yet; latest balance sheet is 2026-06-30
+    pivot_date: 2025-09-15
+    announcement_forms: [8-K]
+    balance_sheet:
+      taxonomy: us-gaap
+      currency: USD
+      debt_tags: [LoansPayableCurrent]        # "Loans payable - digital assets" 12.52M
+      preferred_tags: []
+      cash_tags: [Cash]
+    manual_balance_sheet:
+      - item: debt
+        label: Loans payable - related party (company-specific XBRL tag)
+        value: 105000000
+        currency: USD
+        as_of: 2026-06-30
+        filed: 2026-08-12
+        source_url: https://www.sec.gov/Archives/edgar/data/38264/000168316826006270/forward_i10q-063026.htm
+    xstock: null
+    lst:
+      symbol: fwdSOL
+      mint: cPQPBN7WubB3zyQDpzTK2ormx1BMdAym9xkrYUJsctm   # from onchain pool search; issuer not verified
+      coingecko_id: null                                  # not listed on CoinGecko
+      stake_pool: null                                    # verify (plan 5.4)
+
+  - ticker: DFDV
+    entity_id: defi-dev
+    cg_symbol: DFDV.US
+    name: DeFi Development Corp.
+    cohort: core
+    cik: "0001805526"
+    exchange: Nasdaq
+    country: US
+    figi: BBG01B2HGF49
+    fiscal_year_end: "12-31"
+    pivot_date: 2025-04-08
+    announcement_forms: [8-K]
+    balance_sheet:
+      taxonomy: us-gaap
+      currency: USD
+      debt_tags: [ConvertibleDebtNoncurrent]  # carrying 121.00M (principal 126.05M)
+      preferred_tags: [RedeemableNoncontrollingInterestEquityPreferredCarryingAmount]  # 11.32M, likely the Nasdaq-listed CHAD security
+      cash_tags: [CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents]
+      # DerivativeLiabilities (225.93M) is offset by equal DerivativeAssets; not debt
+    manual_balance_sheet: []
+    xstock:
+      symbol: DFDVx
+      coingecko_id: dfdv-xstock
+      mint: Xs2yquAgsHByNzx68WJC55WHjHBvG9JsMB7CWjTLyPy
+      main_pool: BtTEuKWDnujPVUmYe9uhcp7sH9fq1H4enYnDbWdompX6   # Orca DFDVx/SOL, largest reserve on 2026-12-07
+    lst:
+      symbol: dfdvSOL
+      mint: sctmB7GPi5L2Q5G9tUSzXvhZ4YiDMEGcRov9KfArQpx
+      coingecko_id: dfdv-staked-sol   # aggregated price frozen since 2026-10-19 (catalog F11)
+      stake_pool: null                # verify (plan 5.4)
+
+  - ticker: UPXI
+    entity_id: upexi
+    cg_symbol: UPXI.US
+    name: Upexi, Inc.
+    cohort: core
+    cik: "0001775194"
+    exchange: Nasdaq
+    country: US
+    figi: BBG0046W7FX7
+    fiscal_year_end: "06-30"
+    pivot_date: 2025-04-29
+    announcement_forms: [8-K]
+    balance_sheet:
+      taxonomy: us-gaap
+      currency: USD
+      debt_tags: [ConvertibleNotesPayableCurrent, ConvertibleNotesPayable, ShortTermBorrowings]  # 146.98M + 16.42M + 57.30M
+      preferred_tags: []   # PreferredStockValue is par value ($2), not liquidation value
+      cash_tags: [CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents]
+    manual_balance_sheet: []
+    xstock: null
+    lst: null
+
+  - ticker: HSDT
+    entity_id: solana-company
+    cg_symbol: HSDT.US
+    name: Solana Company
+    cohort: core
+    cik: "0001610853"
+    exchange: Nasdaq
+    country: US
+    figi: BBG006QSQYY6
+    fiscal_year_end: "12-31"
+    pivot_date: 2025-09-22
+    announcement_forms: [8-K]
+    balance_sheet:
+      taxonomy: us-gaap
+      currency: USD
+      debt_tags: []
+      preferred_tags: []
+      cash_tags: [CashAndCashEquivalentsAtCarryingValue]
+    manual_balance_sheet: []
+    xstock:
+      symbol: HSDTx
+      coingecko_id: helius-medical-technologies-xstock
+      mint: XsicTFC7G68d74FaYDctWggkKDgkMx8LpNoFNr81TrF
+      main_pool: null   # no pools on 2026-12-07
+    lst: null
+
+  - ticker: SKYA
+    entity_id: sharps-technology
+    cg_symbol: SKYA.US
+    name: SkyAI, Inc. (formerly Sharps Technology)
+    cohort: case   # sold all SOL on 2026-10-19; kept to avoid survivorship bias
+    cik: "0001737995"
+    exchange: Nasdaq
+    country: US
+    figi: BBG016P8XW30
+    fiscal_year_end: "12-31"
+    pivot_date: 2025-09-02
+    announcement_forms: [8-K]
+    balance_sheet:
+      taxonomy: us-gaap
+      currency: USD
+      debt_tags: []
+      preferred_tags: []
+      cash_tags: [CashAndCashEquivalentsAtCarryingValue]
+    manual_balance_sheet: []
+    xstock: null
+    lst: null
+
+  - ticker: KIDZ
+    entity_id: classover-holdings
+    cg_symbol: KIDZ.US
+    name: KIDZ AI Inc. (formerly Classover Holdings)
+    cohort: display   # small; EV was negative on 2026-12-04 (cash > market cap + debt)
+    cik: "0002022308"
+    exchange: Nasdaq
+    country: US
+    figi: BBG01RQT6YJ6
+    fiscal_year_end: "12-31"
+    pivot_date: 2025-06-02
+    announcement_forms: [8-K]
+    balance_sheet:
+      taxonomy: us-gaap
+      currency: USD
+      debt_tags: [ConvertibleLongTermNotesPayable]
+      preferred_tags: []
+      cash_tags: [CashAndCashEquivalentsAtCarryingValue]
+    manual_balance_sheet: []
+    xstock: null
+    lst: null
+
+  - ticker: STKE
+    entity_id: sol-strategies
+    cg_symbol: HODL.CN
+    name: SOL Strategies Inc.
+    cohort: optional   # latest XBRL balance sheet is 2025-12-31 in CAD; EV not computed until updated
+    cik: "0001846839"
+    exchange: Nasdaq   # also CSE (HODL)
+    country: CA
+    figi: BBG000H4VXY8
+    fiscal_year_end: "09-30"
+    pivot_date: 2024-06-12
+    announcement_forms: [6-K]   # SEC-registered since 2025-09; 9 of 25 transactions match a 6-K
+    balance_sheet:
+      taxonomy: ifrs-full
+      currency: CAD
+      debt_tags: [CurrentLoansReceivedAndCurrentPortionOfNoncurrentLoansReceived]   # noncurrent debt may sit under other tags; verify
+      preferred_tags: []
+      cash_tags: [CashAndCashEquivalents]
+    manual_balance_sheet: []
+    xstock: null
+    lst: null
