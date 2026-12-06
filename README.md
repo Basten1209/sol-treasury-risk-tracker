@@ -1,0 +1,44 @@
+# SOL Treasury Risk Tracker
+
+A dashboard that tracks the risk of public companies holding SOL (digital asset treasury companies, "DATs").
+For each company it builds daily time series of:
+
+- **mNAV**: market value relative to the value of its SOL holdings.
+- **Cost-basis cushion**: how far SOL can fall before holdings drop below cost.
+- **Realized leverage**: rolling β of the stock against SOL.
+- **Dilution vs. accumulation**: SOL per share over time.
+
+It also forecasts how each company's stock price and premium (mNAV) may move under SOL price scenarios, using LightGBM for SOL covariates and Chronos-2 for the stock.
+
+> **Status (2026-12-07): planning.** No pipeline, database, model, or dashboard code exists yet.
+> The implementation plan (in Korean) is at [`docs/implementation-plan.md`](docs/implementation-plan.md).
+
+## Context
+
+- **Superteam Earn × CoinGecko, Long Tail: Analytics, Data & Media track.** This repository was created on 2026-12-07, during the hackathon build window (from 2026-12-01). All content here was built during the hackathon.
+- **IDSC501 Data Engineering final project.** The earlier course proposal on a different topic is archived at [Basten1209/idsc501](https://github.com/Basten1209/idsc501).
+
+## Planned architecture
+
+| Layer | Choice |
+|---|---|
+| Sources | CoinGecko API (public treasury holdings and transactions, SOL market data, Solana onchain pools), equity end-of-day prices, SEC EDGAR XBRL |
+| Batch pipeline | Python, run on a GitHub Actions schedule: ingest → ETL → SQL metrics → LightGBM → Chronos-2 → publish |
+| Storage | MongoDB holds raw API responses and run manifests. PostgreSQL holds normalized time series, metrics, forecasts, and scores. ETL runs one way, MongoDB → PostgreSQL |
+| Dashboard | Next.js on Vercel. Reads PostgreSQL with a read-only role. Live prices come through a server-side CoinGecko proxy |
+
+## How CoinGecko API is used
+
+_Planned. This section will be completed when implemented._ Endpoints: `/companies/public_treasury/solana`, `/public_treasury/{entity_id}`, `/public_treasury/{entity_id}/solana/holding_chart`, `/public_treasury/{entity_id}/transaction_history`, `/entities/list`, `/coins/{id}/market_chart/range`, `/coins/{id}/ohlc/range`, `/coins/markets`, and onchain pool and token endpoints for the `solana` network.
+
+## How Solana is used
+
+_Planned. This section will be completed when implemented._ The dashboard will use onchain Solana data: 24/7 prices and liquidity of tokenized DAT stocks (xStocks), and liquid staking tokens issued by treasury companies.
+
+## Setup
+
+_Not yet available._ Copy `.env.example` to `.env` and fill in your own keys. Never commit `.env` or any API key.
+
+## Attribution and disclaimer
+
+Market and treasury data will be provided by [CoinGecko](https://www.coingecko.com/) and attributed wherever shown. Nothing in this project is financial advice.
