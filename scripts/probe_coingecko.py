@@ -20,6 +20,7 @@ Output (gitignored under /data/local/):
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import os
 import re
@@ -30,7 +31,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,7 +52,7 @@ ENTITIES = {
     "classover-holdings": "KIDZ",
 }
 # Liquid staking tokens issued by treasury companies (dfdvSOL, fwdSOL, ...)
-LST_SYMBOL_RE = re.compile(r"^(dfdv|fwd|upxi|hsdt|stke|sts|sharps)[a-z]*sol$", re.I)
+LST_SYMBOL_RE = re.compile(r"^(dfdv|fwd|upxi|hsdt|stke|sts|sharps)[a-z]*sol$", re.IGNORECASE)
 LST_SEARCH_TERMS = ["dfdvSOL", "fwdSOL"]
 SOL_EPOCH_2020 = 1577836800  # 2020-01-01T00:00:00Z
 
@@ -163,7 +164,7 @@ def ts_iso(x) -> str:
     if not is_num(x):
         return str(x)
     s = x / 1000 if x > 1e11 else x
-    return datetime.fromtimestamp(s, timezone.utc).strftime("%Y-%m-%d %H:%M")
+    return datetime.fromtimestamp(s, UTC).strftime("%Y-%m-%d %H:%M")
 
 
 def numeric_rows(lst) -> int:
@@ -188,7 +189,7 @@ def summarize_rows(rows: list, w: int) -> str:
         parts.append(order)
         st = sorted(ts)
         if len(st) > 1:
-            step = statistics.median(b - a for a, b in zip(st, st[1:]))
+            step = statistics.median(b - a for a, b in itertools.pairwise(st))
             step_s = step / 1000 if lo > 1e11 else step
             parts.append(f"step≈{step_s/3600:.2f}h")
         parts.append("ts=ms" if lo > 1e11 else "ts=s")
@@ -416,7 +417,7 @@ def write_report(c: Client, ctx: dict, out: Path) -> None:
     L = [
         "# CoinGecko API probe",
         "",
-        f"- Run at: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}",
+        f"- Run at: {datetime.now(UTC).strftime('%Y-%m-%d %H:%M UTC')}",
         f"- Plan: `{c.plan}` · base `{c.base}`",
         f"- Calls: {len(c.calls)} (ok {len(ok)}, failed {len(bad)})",
         "",

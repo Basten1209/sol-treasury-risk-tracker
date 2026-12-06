@@ -27,7 +27,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,7 +44,7 @@ TICKERS = {
     "SKYA": "sharps-technology",
     "STKE": "sol-strategies",
 }
-TAG_RE = re.compile(r"(Debt|NotesPayable|Convertible|Borrowing|Loans?Payable|^Cash|Preferred|CryptoAsset|DigitalAsset)", re.I)
+TAG_RE = re.compile(r"(Debt|NotesPayable|Convertible|Borrowing|Loans?Payable|^Cash|Preferred|CryptoAsset|DigitalAsset)", re.IGNORECASE)
 REPORT_FORMS = {"10-Q", "10-K", "10-Q/A", "10-K/A"}
 PLACEHOLDER = "your-app-name your-contact@example.com"
 
@@ -110,7 +110,7 @@ def match_transactions(entity: str, eks: list[dict]) -> list[dict]:
         return []
     rows = []
     for t in json.loads(p.read_text())["transactions"]:
-        d = datetime.fromtimestamp(t["date"] / 1000, timezone.utc).date()
+        d = datetime.fromtimestamp(t["date"] / 1000, UTC).date()
         m = re.search(r"/(20\d\d)/(\d\d)/(\d\d)/", t.get("source_url") or "")
         url_date = date(int(m[1]), int(m[2]), int(m[3])) if m else None
         hit = next((e for e in eks if d <= date.fromisoformat(e["filed"]) <= d + timedelta(days=14)), None)
