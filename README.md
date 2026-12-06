@@ -10,8 +10,8 @@ For each company it builds daily time series of:
 
 It also forecasts how each company's stock price and premium (mNAV) may move under SOL price scenarios, using LightGBM for SOL covariates and Chronos-2 for the stock.
 
-> **Status (2026-12-07): planning.** No pipeline, database, model, or dashboard code exists yet.
-> The implementation plan (in Korean) is at [`docs/implementation-plan.md`](docs/implementation-plan.md).
+> **Status (2026-12-07): foundation.** Data sources are verified (CoinGecko, SEC EDGAR, Solana RPC), the modeled companies are configured in [`config/companies.yaml`](config/companies.yaml), and the ingest schema exists ([`db/migrations/001_init.sql`](db/migrations/001_init.sql)). Collectors, metrics, models and the dashboard are not built yet.
+> The implementation plan (in Korean) is at [`docs/implementation-plan.md`](docs/implementation-plan.md); measured API formats are in [`docs/coingecko-api-catalog.md`](docs/coingecko-api-catalog.md).
 
 ## Hackathon
 
@@ -33,11 +33,30 @@ _Planned. This section will be completed when implemented._ Endpoints: `/compani
 
 ## How Solana is used
 
-_Planned. This section will be completed when implemented._ The dashboard will use onchain Solana data: 24/7 prices and liquidity of tokenized DAT stocks (xStocks), and liquid staking tokens issued by treasury companies.
+_Planned. This section will be completed when implemented._ The dashboard will use onchain Solana data: 24/7 prices and liquidity of tokenized DAT stocks (DFDVx), and the exchange rates of liquid staking tokens issued by treasury companies (dfdvSOL, fwdSOL), read directly from their stake pool accounts over Solana RPC ([`scripts/probe_lst_rpc.py`](scripts/probe_lst_rpc.py)).
 
 ## Setup
 
-_Not yet available._ Copy `.env.example` to `.env` and fill in your own keys. Never commit `.env` or any API key.
+Requirements: [uv](https://docs.astral.sh/uv/), Docker, Node.js 22.
+
+```bash
+cp .env.example .env            # fill in your own keys; never commit .env or any API key
+docker compose up -d --wait     # local PostgreSQL 17
+uv sync
+uv run datrisk migrate          # apply db/migrations
+uv run datrisk load-companies   # load config/companies.yaml
+uv run pytest                   # set DATRISK_TEST_DATABASE_URL to also run the database tests
+```
+
+Dashboard: `cd web && npm install && npm run dev`.
+
+Data probes write to the gitignored `data/local/`:
+
+| Command | What it checks |
+|---|---|
+| `python3 scripts/probe_coingecko.py` | Every CoinGecko endpoint the plan uses, with a field-level format summary |
+| `python3 scripts/probe_sec.py` | SEC EDGAR CIKs, balance-sheet XBRL tags, 8-K/6-K filing dates. Needs `SEC_USER_AGENT` with a contact email |
+| `uv run python scripts/probe_lst_rpc.py` | LST/SOL exchange rates from the dfdvSOL and fwdSOL stake pools |
 
 ## Attribution and disclaimer
 
