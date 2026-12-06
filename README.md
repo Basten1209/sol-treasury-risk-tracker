@@ -3,7 +3,7 @@
 A dashboard that tracks the risk of public companies holding SOL (digital asset treasury companies, "DATs").
 For each company it builds daily time series of:
 
-- **mNAV**: market value relative to the value of its SOL holdings.
+- **mNAV**: enterprise value (market cap + debt + preferred − cash) relative to the value of its SOL holdings.
 - **Cost-basis cushion**: how far SOL can fall before holdings drop below cost.
 - **Realized leverage**: rolling β of the stock against SOL.
 - **Dilution vs. accumulation**: SOL per share over time.

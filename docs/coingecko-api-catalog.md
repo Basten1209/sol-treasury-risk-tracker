@@ -31,7 +31,7 @@
 
 | # | 발견 | 근거 | 대응 |
 |---|---|---|---|
-| F1 | **CoinGecko `m_nav`는 `시가총액 / 보유 SOL 가치`가 아니다** | 12/4 종가 × 주식수 / 보유 가치로 다시 계산하면 DFDV 0.44(CG 0.86), UPXI 0.28(CG 1.77), FWDI 0.47(CG 0.47). 주식수는 CG 역산값이며, yfinance 주식수로 계산해도 DFDV 0.54, UPXI 0.28이다. HSDT·KIDZ·SKYA는 `null` | mNAV는 자체 계산을 기준으로 한다. CG 값은 `cg_m_nav`로만 저장한다. 차이는 부채를 포함한 EV 기준이라서일 가능성이 있지만 확인하지 못했다 |
+| F1 | **CoinGecko `m_nav`는 `시가총액 / 보유 SOL 가치`가 아니다** | 12/4 종가 × 주식수 / 보유 가치로 다시 계산하면 DFDV 0.44(CG 0.86), UPXI 0.28(CG 1.77), FWDI 0.47(CG 0.47). 주식수는 CG 역산값이며, yfinance 주식수로 계산해도 DFDV 0.54, UPXI 0.28이다. HSDT·KIDZ·SKYA는 `null` | mNAV는 EV 기준으로 자체 계산한다(계획 §7). CG 값은 `cg_m_nav`로만 저장한다. EV 가설은 일부만 맞는다. yfinance 부채·현금으로 계산한 EV 기준 mNAV는 UPXI 1.90(CG 1.77)으로 가깝지만, FWDI 0.70(CG 0.47)과 DFDV 1.22(CG 0.86)는 다르다 |
 | F2 | **`holding_chart.holding_value_in_usd`는 2026-09-05부터 전부 0** | 7개 기업 모두 마지막 0이 아닌 값이 2026-09-04이고, 이후 93일이 0 | 사용하지 않는다. NAV는 `보유량 × SOL 가격`으로 직접 계산한다 |
 | F3 | 누락값 표기가 엔드포인트마다 다르다 | 기업 목록·거래내역은 `0.0`, 엔티티는 `null` | ETL에서 금액·원가·`m_nav`의 0과 null을 모두 NULL로 바꾼다 |
 | F4 | `amount_per_share`로 역산한 주식수는 오래된 값이다 | DFDV 32.6M주(CG) vs 40.05M주(yfinance) | 주식수 소스 순위에서 3순위로 내린다 |
@@ -164,6 +164,6 @@
 
 ## 5. 다시 확인할 것
 
-- F1: CoinGecko `m_nav`의 정의. 문서나 지원 채널에서 확인한다. 확인 전에는 화면에 "CoinGecko 제공값, 정의 다름"으로 표시한다.
+- F1: CoinGecko `m_nav`의 정의. 시가총액 기준과도 EV 기준과도 일관되게 맞지 않는다. 화면에는 "CoinGecko 제공값, 정의 미확인"으로 표시한다.
 - F2: `holding_value_in_usd`가 0인 현상이 고쳐지는지 매주 probe로 확인한다.
 - `/entities/list`가 250행을 넘으면 페이지네이션이 필요하다(현재 234행).
