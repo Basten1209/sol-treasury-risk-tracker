@@ -258,7 +258,7 @@ LEFT JOIN LATERAL (
 
 | 항목 | 결정 |
 |---|---|
-| 운영 | Neon PostgreSQL (Vercel 연동) |
+| 운영 | Neon PostgreSQL Free(Vercel 연동). 2026-12 기준 프로젝트당 저장 1GB, 컴퓨트 월 100 CU-시간, 5분 유휴 시 정지. 컴퓨트가 계속 깨어 있으면 약 180 CU-시간이므로, DB를 매분 깨우는 작업을 두지 않는다 |
 | 로컬 | `docker compose up -d --wait`로 PostgreSQL 실행(`postgres:17.12-alpine`, Neon과 같은 17 계열). README 재현 경로 |
 | 계정 | 수집·배치는 `pipeline_rw`, 대시보드는 게시용 뷰와 필요한 정규화 테이블에 SELECT 권한만 가진 `dashboard_ro`를 사용 |
 | 마이그레이션 | `db/migrations/NNN_*.sql`, `datrisk migrate`가 파일마다 한 트랜잭션으로 적용하고 `ops.schema_migrations`에 SHA-256과 함께 기록한다. 이미 적용한 파일이 바뀌면 실패한다. 001(12/7)은 `raw`·`ops`·`core` 테이블, 002(12/7)는 주가 분할 처리(§5.2), `mart`는 003(12/9), `ml`은 004(12/11) |
@@ -406,7 +406,7 @@ flowchart LR
 | 구성요소 | 실행 위치 | 트리거 | 비밀값 |
 |---|---|---|---|
 | 배치 에이전트(`datrisk` CLI) | GitHub Actions `ubuntu-latest` | cron + `workflow_dispatch` | `COINGECKO_API_KEY`, `SEC_USER_AGENT`, `DATABASE_URL`(pipeline_rw) (GitHub Secrets) |
-| 분당 시세 수집기 | 상시 실행 Python 프로세스(로컬에서는 Docker Compose) | 60초마다 | CoinGecko 키, `DATABASE_URL` |
+| 분당 시세 수집기 | GCP e2-micro VM(us-east1)의 systemd 서비스(`deploy/gcp/`). 로컬에서는 Docker Compose | 60초마다 조회, 1시간마다 Neon에 기록(VM의 스풀 파일에 대기) | CoinGecko 키, `DATABASE_URL`(VM의 `/etc/datrisk/collector.env`, root 전용) |
 | 정규화·지표·예측 | Neon PostgreSQL | 배치가 기록 | – |
 | 대시보드 | Vercel (Next.js App Router, 서버 컴포넌트) | 요청 시 렌더링, `revalidate: 300` | `DATABASE_URL_READONLY`(dashboard_ro), `COINGECKO_API_KEY` (서버 전용) |
 | 실시간 가격 | Vercel 서버 라우트 `/api/live` | 브라우저 요청, 60초 캐시 | 위와 동일. 브라우저에는 키를 전달하지 않음 |
@@ -428,7 +428,7 @@ flowchart LR
 
 | Cron | 이름 | 내용 |
 |---|---|---|
-| 상시 프로세스 (60초) | **spot** | SOL 종합가격 조회. 중단 시 누락 분은 그대로 두고 별도 5분 시계열을 표시. 로컬은 `docker compose --profile collector up -d --build`(UTC 하루마다 `ops.runs` 한 행) |
+| 상시 프로세스 (60초) | **spot** | SOL 종합가격 조회. 중단 시 누락 분은 그대로 두고 별도 5분 시계열을 표시. 조회 결과는 스풀 파일에 쌓았다가 운영(VM)은 1시간마다, 로컬 compose는 10분마다 한 번의 연결로 기록한다(기록 한 번 = `ops.runs` 한 행). DB가 응답하지 않으면 스풀을 유지했다가 다음 기록 때 함께 쓴다 |
 | `7 * * * *` | **pool-minute** | 매시간 풀별로 완료된 1분봉을 이전 수집 시각까지 겹쳐 조회하고 upsert. 첫 백필은 최근 7일. SOL/USDC는 같은 배치에서 직전 1시간의 완료된 1초봉도 페이지 단위로 조회 |
 | `30 22 * * 1-5` | **daily-close** | 전체: ingest → ETL → SQL mart → 리스크 → LightGBM 추론 → Chronos-2(시나리오 그리드) → 채점 → publish. 예측 원점 = 당일 거래일 |
 | `15 1,13 * * *` | **crypto-refresh** | 주말 포함 하루 2회: SOL 최근 24시간의 5분 가격, 트레저리 스냅샷·거래내역, SOL, 온체인. 주가는 직전 종가를 유지하고 `equity_stale`로 표시. **새 매입 공시 감지** 시 이벤트로 기록. 예측은 다시 만들지 않음 |

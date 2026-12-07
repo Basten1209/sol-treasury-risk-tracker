@@ -1,0 +1,27 @@
+# SOL spot collector on the GCP VM. Installed by deploy/gcp/setup.sh.
+# Polls every 60 s, writes to Neon once an hour (see pipeline/datrisk/collector.py).
+[Unit]
+Description=SOL spot collector (datrisk collect-spot)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=datrisk
+Group=datrisk
+WorkingDirectory=/opt/datrisk/app
+EnvironmentFile=/etc/datrisk/collector.env
+# '-': a database that is briefly unreachable must not stop collection
+ExecStartPre=-/opt/datrisk/app/.venv/bin/datrisk migrate
+ExecStart=/opt/datrisk/app/.venv/bin/datrisk collect-spot --interval 60 --flush-every 3600 --spool-dir /var/lib/datrisk/spool
+Restart=always
+RestartSec=30
+TimeoutStopSec=90
+StateDirectory=datrisk
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/datrisk
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

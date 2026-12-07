@@ -61,7 +61,7 @@ uv run datrisk report           # row counts and time ranges of the core tables
 uv run pytest                   # set DATRISK_TEST_DATABASE_URL to also run the database tests
 ```
 
-`uv run datrisk ingest` without `--backfill` re-fetches recent windows; `--only treasury,market,onchain,sec,equities,lst` limits the sources. `uv run datrisk etl` rebuilds every `core` row from the stored raw payloads. The SOL spot collector runs in Docker: `docker compose --profile collector up -d --build`.
+`uv run datrisk ingest` without `--backfill` re-fetches recent windows; `--only treasury,market,onchain,sec,equities,lst` limits the sources. `uv run datrisk etl` rebuilds every `core` row from the stored raw payloads. The SOL spot collector runs in Docker locally (`docker compose --profile collector up -d --build`) and on a GCP VM in production; see [`deploy/README.md`](deploy/README.md) for Neon, the VM and costs.
 
 Dashboard: `cd web && npm install && npm run dev`.
 
