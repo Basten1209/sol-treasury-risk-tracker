@@ -35,7 +35,13 @@ type Props = {
   baseline?: number;
   height?: number;
   format?: "usd" | "ratio" | "sol" | "plain";
+  intraday?: boolean;
 };
+
+/** "YYYY-MM-DD" stays a business day; an ISO timestamp becomes UTC seconds. */
+function toTime(t: string): Time {
+  return (t.includes("T") ? Math.floor(Date.parse(t) / 1000) : t) as Time;
+}
 
 function cssColor(name: string): string {
   if (!name.startsWith("--")) return name;
@@ -52,7 +58,7 @@ function formatter(format: Props["format"]) {
   };
 }
 
-export function TimeChart({ lines, markers = [], baseline, height = 260, format = "plain" }: Props) {
+export function TimeChart({ lines, markers = [], baseline, height = 260, format = "plain", intraday = false }: Props) {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -67,7 +73,7 @@ export function TimeChart({ lines, markers = [], baseline, height = 260, format 
       grid: { vertLines: { visible: false }, horzLines: { color: grid } },
       rightPriceScale: { borderVisible: false, visible: lines.some((l) => (l.scale ?? "right") === "right") },
       leftPriceScale: { borderVisible: false, visible: lines.some((l) => l.scale === "left") },
-      timeScale: { borderVisible: false },
+      timeScale: { borderVisible: false, timeVisible: intraday, secondsVisible: false },
       crosshair: { horzLine: { labelVisible: true }, vertLine: { labelVisible: true } },
       localization: { priceFormatter: formatter(format), locale: "en-US" },
       handleScroll: false,
@@ -87,7 +93,7 @@ export function TimeChart({ lines, markers = [], baseline, height = 260, format 
       s.setData(
         line.points
           .filter((p): p is [string, number] => p[1] != null && Number.isFinite(p[1]))
-          .map(([time, value]) => ({ time: time as Time, value })),
+          .map(([time, value]) => ({ time: toTime(time), value })),
       );
       return s;
     });
@@ -106,7 +112,7 @@ export function TimeChart({ lines, markers = [], baseline, height = 260, format 
         .slice()
         .sort((a, b) => a.time.localeCompare(b.time))
         .map((m) => ({
-          time: m.time as Time,
+          time: toTime(m.time),
           position: m.kind === "buy" ? "belowBar" : "aboveBar",
           color: cssColor(m.kind === "buy" ? "--low" : "--high"),
           shape: m.kind === "buy" ? "arrowUp" : "arrowDown",
@@ -121,13 +127,13 @@ export function TimeChart({ lines, markers = [], baseline, height = 260, format 
       ro.disconnect();
       chart.remove();
     };
-  }, [lines, markers, baseline, height, format]);
+  }, [lines, markers, baseline, height, format, intraday]);
 
   return (
     <div>
       <div ref={ref} style={{ height }} />
       <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
-        {lines.map((l) => (
+        {lines.filter((l) => l.name.trim()).map((l) => (
           <span key={l.name} className="inline-flex items-center gap-1.5">
             <span
               className="inline-block h-0.5 w-4"

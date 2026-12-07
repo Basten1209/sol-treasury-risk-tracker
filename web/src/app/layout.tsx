@@ -13,6 +13,9 @@ export const metadata: Metadata = {
 
 const NAV = [
   { href: "/", label: "Overview" },
+  { href: "/stress", label: "Stress test" },
+  { href: "/onchain", label: "Onchain" },
+  { href: "/methodology", label: "Methodology" },
   { href: "/company/FWDI", label: "FWDI" },
   { href: "/company/DFDV", label: "DFDV" },
   { href: "/company/UPXI", label: "UPXI" },

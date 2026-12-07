@@ -229,3 +229,217 @@ export async function getCompany(ticker: string): Promise<CompanyDetail | null> 
   ]);
   return { info, latest: latestRows[0], series, transactions, build };
 }
+
+// ------------------------------------------------------------------ forecasts
+
+export type ForecastRow = {
+  scenario: string;
+  horizon: number;
+  target_date: string;
+  sol_price: number;
+  px_q05: number;
+  px_q10: number;
+  px_q25: number;
+  px_q50: number;
+  px_q75: number;
+  px_q90: number;
+  px_q95: number;
+  mnav_q10: number | null;
+  mnav_q50: number | null;
+  mnav_q90: number | null;
+  mnav_basis: string | null;
+};
+
+export type CompanyForecast = {
+  origin: string;
+  model_ver: string;
+  close: number;
+  sol: number;
+  rows: ForecastRow[];
+  history: [string, number | null][];
+};
+
+export async function getCompanyForecast(ticker: string): Promise<CompanyForecast | null> {
+  "use cache";
+  cacheLife("dashboard");
+  if (!hasDatabase()) return null;
+  const [head] = await query<{ origin: string; model_ver: string }>(
+    `SELECT origin::text AS origin, model_ver FROM ml.dat_forecasts WHERE ticker = $1
+     ORDER BY origin DESC, model_ver DESC LIMIT 1`,
+    [ticker],
+  );
+  if (!head) return null;
+  const [rows, hist] = await Promise.all([
+    query<ForecastRow>(
+      `SELECT scenario, horizon, target_date::text AS target_date, sol_price, px_q05, px_q10, px_q25, px_q50, px_q75,
+              px_q90, px_q95, mnav_q10, mnav_q50, mnav_q90, mnav_basis
+       FROM ml.dat_forecasts WHERE ticker = $1 AND origin = $2 AND model_ver = $3 ORDER BY scenario, horizon`,
+      [ticker, head.origin, head.model_ver],
+    ),
+    query<{ t: string; close: number | null; sol: number | null }>(
+      `SELECT f.session_date::text AS t, f.close::float8 AS close, f.sol_usclose::float8 AS sol
+       FROM mart.features_daily f WHERE f.ticker = $1 AND f.session_date <= $2
+       ORDER BY f.session_date DESC LIMIT 90`,
+      [ticker, head.origin],
+    ),
+  ]);
+  const last = hist[0];
+  return {
+    origin: head.origin,
+    model_ver: head.model_ver,
+    close: last?.close ?? NaN,
+    sol: last?.sol ?? NaN,
+    rows,
+    history: hist.reverse().map((h) => [h.t, h.close]),
+  };
+}
+
+export type StressCell = {
+  ticker: string;
+  scenario: string;
+  close: number;
+  sol_origin: number;
+  sol_price: number;
+  px_q10: number;
+  px_q50: number;
+  px_q90: number;
+  mnav_now: number | null;
+  mnav_q50: number | null;
+};
+
+export type Stress = {
+  origin: string;
+  model_ver: string;
+  cells: StressCell[];
+  solMethod: string | null;
+};
+
+export async function getStress(): Promise<Stress | null> {
+  "use cache";
+  cacheLife("dashboard");
+  if (!hasDatabase()) return null;
+  const [head] = await query<{ origin: string; model_ver: string }>(
+    `SELECT origin::text AS origin, model_ver FROM ml.dat_forecasts ORDER BY origin DESC, model_ver DESC LIMIT 1`,
+  );
+  if (!head) return null;
+  const [cells, method] = await Promise.all([
+    query<StressCell>(
+      `SELECT d.ticker, d.scenario, f.close::float8 AS close, f.sol_usclose::float8 AS sol_origin, d.sol_price,
+              d.px_q10, d.px_q50, d.px_q90, f.mnav::float8 AS mnav_now, d.mnav_q50
+       FROM ml.dat_forecasts d
+       JOIN mart.features_daily f ON f.ticker = d.ticker AND f.session_date = d.origin
+       WHERE d.origin = $1 AND d.model_ver = $2 AND d.horizon = 20
+       ORDER BY f.nav DESC, d.scenario`,
+      [head.origin, head.model_ver],
+    ),
+    query<{ method: string }>(
+      `SELECT method FROM ml.cov_forecasts WHERE origin = $1 ORDER BY model_ver DESC LIMIT 1`,
+      [head.origin],
+    ),
+  ]);
+  return { ...head, cells, solMethod: method[0]?.method ?? null };
+}
+
+// ---------------------------------------------------------------- methodology
+
+export type BacktestRow = { variant: string; horizon: number; wql: number; mase: number; coverage_80: number; n: number };
+
+export type Methodology = {
+  build: Build | null;
+  solModel: { origin: string; metrics: Record<string, unknown>; config: Record<string, unknown> } | null;
+  backtest: { created_at: string; config: Record<string, unknown>; rows: BacktestRow[] } | null;
+  live: { n: number; wql: number | null; coverage_80: number | null; first_origin: string | null };
+  forecastCount: number;
+};
+
+export async function getMethodology(): Promise<Methodology | null> {
+  "use cache";
+  cacheLife("dashboard");
+  if (!hasDatabase()) return null;
+  const [build, sol, bt, live, fc] = await Promise.all([
+    latestBuild(),
+    query<{ origin: string; metrics: Record<string, unknown>; config: Record<string, unknown> }>(
+      `SELECT origin::text AS origin, metrics, config FROM ml.model_runs WHERE stage = 'sol_quantiles'
+       ORDER BY created_at DESC LIMIT 1`,
+    ),
+    query<{ model_run_id: string; created_at: string; config: Record<string, unknown> }>(
+      `SELECT model_run_id::text AS model_run_id, created_at::text AS created_at, config FROM ml.model_runs
+       WHERE stage = 'backtest' ORDER BY created_at DESC LIMIT 1`,
+    ),
+    query<{ n: number; wql: number | null; coverage_80: number | null; first_origin: string | null }>(
+      `SELECT count(*)::int AS n, avg(wql) AS wql, avg(covered_80::int)::float8 AS coverage_80,
+              min(origin)::text AS first_origin FROM ml.forecast_scores`,
+    ),
+    query<{ n: number }>(`SELECT count(DISTINCT origin)::int AS n FROM ml.dat_forecasts`),
+  ]);
+  let backtest: Methodology["backtest"] = null;
+  if (bt[0]) {
+    const rows = await query<BacktestRow>(
+      `SELECT variant, horizon, wql, mase, coverage_80, n FROM ml.backtest_metrics
+       WHERE eval_id = $1 AND ticker = 'ALL' ORDER BY horizon, variant`,
+      [bt[0].model_run_id],
+    );
+    backtest = { created_at: bt[0].created_at, config: bt[0].config, rows };
+  }
+  return { build, solModel: sol[0] ?? null, backtest, live: live[0], forecastCount: fc[0]?.n ?? 0 };
+}
+
+// --------------------------------------------------------------------- onchain
+
+export type Onchain = {
+  xstock: { daily: [string, number | null][]; equity: [string, number | null][]; hourly: [string, number | null][]; lastTs: string | null };
+  lst: { symbol: string; mint: string; stake_pool: string; rate: number; epoch: number; observed_at: string; ticker: string }[];
+  solMinute: [string, number | null][];
+  solMinuteVolume: number;
+};
+
+export async function getOnchain(): Promise<Onchain | null> {
+  "use cache";
+  cacheLife("dashboard");
+  if (!hasDatabase()) return null;
+  const [cfg] = await query<{ pool: string | null; mint: string | null }>(
+    `SELECT xstock_pool AS pool, xstock_mint AS mint FROM core.companies WHERE ticker = 'DFDV'`,
+  );
+  const [daily, equity, hourly, lst, minute] = await Promise.all([
+    query<{ t: string; c: number }>(
+      `SELECT (ts AT TIME ZONE 'UTC')::date::text AS t, c::float8 AS c FROM core.onchain_ohlcv
+       WHERE pool_address = $1 AND token_mint = $2 AND timeframe = 'day' ORDER BY ts`,
+      [cfg?.pool, cfg?.mint],
+    ),
+    query<{ t: string; c: number }>(
+      `SELECT session_date::text AS t, close::float8 AS c FROM core.equity_prices_daily
+       WHERE ticker = 'DFDV' AND session_date >= '2025-07-07' ORDER BY session_date`,
+    ),
+    query<{ t: string; c: number }>(
+      `SELECT to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS t, c::float8 AS c FROM core.onchain_ohlcv
+       WHERE pool_address = $1 AND token_mint = $2 AND timeframe = 'hour' AND ts > now() - interval '30 days'
+       ORDER BY ts`,
+      [cfg?.pool, cfg?.mint],
+    ),
+    query<Onchain["lst"][number]>(
+      `SELECT DISTINCT ON (r.lst_mint) c.config->'lst'->>'symbol' AS symbol, r.lst_mint AS mint, r.stake_pool,
+              r.rate::float8 AS rate, r.epoch, r.observed_at::text AS observed_at, c.ticker
+       FROM core.lst_exchange_rates r JOIN core.companies c ON c.lst_mint = r.lst_mint
+       ORDER BY r.lst_mint, r.slot DESC`,
+    ),
+    query<{ t: string; c: number; v: number | null }>(
+      `SELECT to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS t, c::float8 AS c, volume_usd::float8 AS v
+       FROM core.onchain_ohlcv
+       WHERE pool_address = 'Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE' AND timeframe = 'minute'
+         AND ts > (SELECT max(ts) FROM core.onchain_ohlcv WHERE timeframe = 'minute'
+                   AND pool_address = 'Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE') - interval '24 hours'
+       ORDER BY ts`,
+    ),
+  ]);
+  return {
+    xstock: {
+      daily: daily.map((r) => [r.t, r.c]),
+      equity: equity.map((r) => [r.t, r.c]),
+      hourly: hourly.map((r) => [r.t, r.c]),
+      lastTs: hourly.at(-1)?.t ?? null,
+    },
+    lst,
+    solMinute: minute.map((r) => [r.t, r.c]),
+    solMinuteVolume: minute.reduce((s, r) => s + (r.v ?? 0), 0),
+  };
+}

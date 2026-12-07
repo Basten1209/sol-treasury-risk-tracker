@@ -1,9 +1,10 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { NoData } from "@/components/no-data";
+import { ScenarioExplorer } from "@/components/scenario-explorer";
 import { TimeChart, type ChartLine, type ChartMarker } from "@/components/time-chart";
 import { Card, CohortTag, ComponentBars, RiskBadge, Stat } from "@/components/ui";
-import { getCompany, getTickers, type SeriesPoint } from "@/lib/data";
+import { getCompany, getCompanyForecast, getTickers, type SeriesPoint } from "@/lib/data";
 import { costPosition, num, ratio, sol, usd, usdCompact } from "@/lib/format";
 
 const FALLBACK_TICKERS = ["FWDI", "DFDV", "UPXI", "HSDT"];
@@ -49,6 +50,7 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
     notFound();
   }
   const { info, latest, series, transactions } = data;
+  const fc = await getCompanyForecast(info.ticker);
   const markers: ChartMarker[] = transactions
     .filter((t) => t.tx_date >= (series[0]?.t ?? ""))
     .map((t) => ({ time: t.tx_date, kind: t.type, text: t.type === "sell" ? "sell" : undefined }));
@@ -144,7 +146,7 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
           value={costPosition(latest.cost_cushion, latest.unrealized_pct).text}
           hint={costPosition(latest.cost_cushion, latest.unrealized_pct).hint ?? "cost basis not reliable"}
         />
-        <Stat label="β60 / downside β" value={`${num(latest.beta_60, 2)} / ${num(latest.downside_beta_60, 2)}`} />
+        <Stat label="Beta 60d / downside" value={`${num(latest.beta_60, 2)} / ${num(latest.downside_beta_60, 2)}`} />
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
@@ -165,6 +167,29 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
           />
         </Card>
       </div>
+
+      {fc && (
+        <Card
+          title="SOL scenarios, next 20 sessions"
+          subtitle={
+            <>
+              Chronos-2 share-price quantiles conditioned on each SOL path, from the {fc.origin} close ({fc.model_ver}). In the
+              backtest these conditional forecasts are much more accurate when the SOL path is right (oracle) than a random walk,
+              so read them as &ldquo;if SOL does X&rdquo;, not as a prediction of SOL. See <Link href="/methodology" className="underline">Methodology</Link>.
+            </>
+          }
+        >
+          <ScenarioExplorer
+            ticker={info.ticker}
+            rows={fc.rows}
+            history={fc.history}
+            close={fc.close}
+            sol={fc.sol}
+            mnavNow={latest.mnav}
+            origin={fc.origin}
+          />
+        </Card>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-[1fr_2fr]">
         <Card title="Enterprise value" subtitle={latest.bs_as_of ? `Balance sheet as of ${latest.bs_as_of} (carrying amounts)` : "No usable balance sheet"}>
