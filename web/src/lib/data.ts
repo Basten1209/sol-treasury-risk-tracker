@@ -277,8 +277,9 @@ export async function getCompany(ticker: string): Promise<CompanyDetail | null> 
               -- per-share values only where the share count is trusted (market cap present)
               CASE WHEN f.market_cap IS NOT NULL THEN (f.nav / NULLIF(f.shares, 0))::float8 END AS nav_ps,
               CASE WHEN f.market_cap IS NOT NULL THEN (f.ev / NULLIF(f.shares, 0))::float8 END AS ev_ps,
-              f.mnav::float8 AS mnav, f.mnav_mcap::float8 AS mnav_mcap, f.holdings::float8 AS holdings,
-              f.sol_usclose::float8 AS sol, f.avg_cost::float8 AS avg_cost, f.beta_60,
+              -- same 0.05-20 range as mNAV (EV): the first weeks after a tiny initial purchase are off the scale
+              f.mnav::float8 AS mnav, CASE WHEN f.mnav_mcap BETWEEN 0.05 AND 20 THEN f.mnav_mcap::float8 END AS mnav_mcap,
+              f.holdings::float8 AS holdings, f.sol_usclose::float8 AS sol, f.avg_cost::float8 AS avg_cost, f.beta_60,
               f.beta_60 - 1.96 * f.beta_60_se AS beta_lo, f.beta_60 + 1.96 * f.beta_60_se AS beta_hi,
               f.equity_elasticity,
               CASE WHEN f.cover_px > 0 THEN f.cover_px::float8 END AS cover_px

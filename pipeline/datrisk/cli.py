@@ -40,7 +40,8 @@ def cmd_load_companies(args: argparse.Namespace) -> int:
     with _connect() as conn:
         counts = companies.upsert(conn, rows)
     print(
-        f"upserted {counts['companies']} companies, {counts['manual_balance_sheet']} manual balance-sheet rows"
+        f"upserted {counts['companies']} companies, {counts['manual_balance_sheet']} manual balance-sheet rows, "
+        f"{counts['manual_crypto']} manual crypto-asset facts"
     )
     return 0
 
