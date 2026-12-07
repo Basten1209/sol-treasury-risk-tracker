@@ -3,14 +3,20 @@
 | Piece | Where | Cost |
 |---|---|---|
 | Database | Neon Free (Postgres 17, AWS us-east-1) | Free: 1 GB storage, 100 CU-hours a month, scale to zero after 5 idle minutes |
-| SOL spot collector | GCP e2-micro VM (us-east1), systemd service | VM and 30 GB pd-standard disk free; external IPv4 about USD 3.65 a month |
-| Batch jobs | GitHub Actions (public repo) | Free |
-| Dashboard | Vercel | Free (Hobby) |
+| Scheduled pipeline | GitHub Actions, [`.github/workflows/pipeline.yml`](../.github/workflows/pipeline.yml) | Free for a public repository |
+| Dashboard | Vercel (Next.js in `web/`) | Free (Hobby) |
+| SOL spot every 60 s | Optional, local only: `docker compose --profile collector up -d --build` | - |
 
-The collector polls every 60 seconds but writes to Neon once an hour, so the
-Neon compute sleeps most of the time (an always-awake compute would use about
-180 CU-hours a month, over the free 100). Polls wait in a spool file on the VM
-until the next successful write.
+No always-on server is used (decided 2026-12-07). Minute-level SOL prices come
+from the SOL/USDC pool's 1-minute candles (hourly job) and CoinGecko's 5-minute
+series (twice a day, last 24 hours), both of which can be fetched after the fact.
+The GCP VM scripts in `gcp/` stay for the case where a 60-second CoinGecko spot
+series is needed around the clock (an e2-micro is free, its IPv4 address about
+USD 3.65 a month).
+
+Neon budget: each scheduled run wakes the compute for about 5 minutes. With the
+hourly pool job, two crypto refreshes and one daily close that is roughly
+20 CU-hours a month.
 
 ## 1. Neon
 
@@ -19,21 +25,26 @@ until the next successful write.
 3. Add it to `.env` yourself: `NEON_DATABASE_URL="postgresql://…?sslmode=require"`.
 4. `deploy/neon/bootstrap.sh` creates the schema, backfills all sources and prints the report.
 
-## 2. GCP VM
+## 2. GitHub Actions
+
+Repository secrets (Settings → Secrets and variables → Actions), set by the repository owner:
+
+| Secret | Value |
+|---|---|
+| `DATABASE_URL` | the Neon direct connection string |
+| `COINGECKO_API_KEY` | the CoinGecko key |
+| `SEC_USER_AGENT` | name and contact email, e.g. `Jane Doe jane@example.com` |
+
+Schedules start once the workflow is on the default branch. `workflow_dispatch`
+runs a job by hand (`daily-close`, `crypto-refresh`, `pool-minute`, `weekly`, `backfill`).
+
+## 3. Optional: GCP VM for the 60-second collector
 
 ```bash
 gcloud auth login                                  # once, in your own terminal
-GCP_PROJECT=<project-id> deploy/gcp/provision.sh  # creates datrisk-collector (e2-micro, us-east1-b)
+GCP_PROJECT=<project-id> deploy/gcp/provision.sh  # e2-micro, us-east1-b, 30 GB pd-standard
 GCP_PROJECT=<project-id> deploy/gcp/deploy.sh     # ships HEAD + secrets, starts the service
 ```
 
-The project needs billing enabled (the free tier still requires a billing
-account). `deploy.sh` is safe to re-run after every commit.
-
-Check on it:
-
-```bash
-gcloud compute ssh datrisk-collector --zone us-east1-b --command 'systemctl status datrisk-collector --no-pager; journalctl -u datrisk-collector -n 20 --no-pager'
-```
-
-Stop it: `gcloud compute instances stop datrisk-collector --zone us-east1-b` (a stopped VM keeps the disk but does not bill the IPv4 address).
+The service polls every 60 seconds and writes to Neon once an hour from a spool
+file, so the database can still scale to zero between writes.

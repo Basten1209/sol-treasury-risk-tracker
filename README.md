@@ -22,8 +22,8 @@ It also forecasts how each company's stock price and premium (mNAV) may move und
 | Layer | Choice |
 |---|---|
 | Sources | CoinGecko API (public treasury holdings and transactions, SOL market data, Solana onchain pools), equity end-of-day prices, SEC EDGAR XBRL |
-| Batch pipeline | Python, run on a GitHub Actions schedule: ingest → ETL → SQL metrics → LightGBM → Chronos-2 → publish |
-| Intraday prices | A persistent Python collector samples the SOL spot price every minute. Scheduled jobs retrieve recent five-minute SOL market prices and one-minute OHLCV for selected Solana DEX pools, plus one-second candles for the SOL/USDC pool |
+| Batch pipeline | Python on a GitHub Actions schedule ([`pipeline.yml`](.github/workflows/pipeline.yml)): ingest → ETL → SQL metrics → LightGBM → Chronos-2 → publish |
+| Intraday prices | Scheduled jobs store 5-minute SOL prices (last 24 hours, twice a day) and 1-minute OHLCV for the SOL/USDC and DFDVx/SOL pools (hourly). An optional local collector samples the SOL spot price every minute |
 | Storage | One PostgreSQL database stores raw API payloads as JSONB, run manifests, normalized prices, metrics, forecasts and scores |
 | Dashboard | Next.js on Vercel. Reads PostgreSQL with a read-only role. Live prices come through a server-side CoinGecko proxy |
 

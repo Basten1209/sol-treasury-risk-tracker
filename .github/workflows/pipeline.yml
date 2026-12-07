@@ -1,0 +1,100 @@
+# Scheduled data pipeline (docs/implementation-plan.md section 10.1).
+#
+# Repository secrets: COINGECKO_API_KEY, DATABASE_URL (Neon, direct connection),
+# SEC_USER_AGENT (name and contact email). Cron times are UTC; the code computes
+# each session's close from the NYSE calendar, so DST needs no cron change.
+name: pipeline
+
+on:
+  schedule:
+    - cron: "30 22 * * 1-5"  # daily-close: after the US close (21:00 UTC in winter, 20:00 in summer)
+    - cron: "15 1,13 * * *"  # crypto-refresh: treasury, SOL (incl. last 24h at 5 min), onchain, LST
+    - cron: "7 * * * *"      # pool-minute: DEX candles since the last stored one
+    - cron: "0 3 * * 0"      # weekly: SEC filings, share history, backup
+  workflow_dispatch:
+    inputs:
+      job:
+        description: daily-close | crypto-refresh | pool-minute | weekly | backfill
+        required: true
+        default: daily-close
+
+permissions:
+  contents: read
+
+concurrency:
+  group: datrisk-pipeline
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COINGECKO_API_KEY: ${{ secrets.COINGECKO_API_KEY }}
+      COINGECKO_PLAN: pro
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+    steps:
+      - name: Pick the job
+        id: pick
+        run: |
+          case "${{ github.event.schedule }}" in
+            "30 22 * * 1-5") job=daily-close ;;
+            "15 1,13 * * *") job=crypto-refresh ;;
+            "7 * * * *")     job=pool-minute ;;
+            "0 3 * * 0")     job=weekly ;;
+            *)               job="${{ inputs.job }}" ;;
+          esac
+          echo "job=$job" >> "$GITHUB_OUTPUT"
+          echo "job: $job"
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.19"
+          enable-cache: true
+      - run: uv sync --frozen --no-dev
+      - run: uv run datrisk migrate
+
+      - name: daily-close
+        if: steps.pick.outputs.job == 'daily-close'
+        run: |
+          uv run datrisk ingest --only treasury,market,equities,lst || echo "::warning::ingest was partial; building with what was collected"
+          uv run datrisk build
+      - name: crypto-refresh
+        if: steps.pick.outputs.job == 'crypto-refresh'
+        run: |
+          uv run datrisk ingest --only treasury,market,onchain,lst || echo "::warning::ingest was partial; building with what was collected"
+          uv run datrisk build
+      - name: pool-minute
+        if: steps.pick.outputs.job == 'pool-minute'
+        run: uv run datrisk ingest --only onchain
+      - name: weekly
+        if: steps.pick.outputs.job == 'weekly'
+        run: |
+          uv run datrisk ingest --only sec,equities || echo "::warning::ingest was partial; building with what was collected"
+          uv run datrisk build
+      - name: backfill
+        if: steps.pick.outputs.job == 'backfill'
+        run: |
+          uv run datrisk ingest --backfill || echo "::warning::ingest was partial; building with what was collected"
+          uv run datrisk build
+
+      - name: Report
+        if: always()
+        run: uv run datrisk report | tee -a "$GITHUB_STEP_SUMMARY"
+
+  backup:
+    if: github.event.schedule == '0 3 * * 0'
+    needs: run
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: pg_dump
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: docker run --rm -e DATABASE_URL postgres:17.12-alpine sh -c 'pg_dump "$DATABASE_URL" -Fc' > datrisk.dump
+      - uses: actions/upload-artifact@v4
+        with:
+          name: datrisk-${{ github.run_id }}
+          path: datrisk.dump
+          retention-days: 30

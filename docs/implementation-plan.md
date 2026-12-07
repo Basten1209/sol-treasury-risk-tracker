@@ -122,7 +122,7 @@ Analyst 키로 엔티티·보유 차트(`days=max`)·거래내역(전체 페이�
 
 | 시계열 | 수집 계획 | 확인한 범위 |
 |---|---|---|
-| SOL 종합 현물가 | 상시 수집기가 `/simple/price?ids=solana&vs_currencies=usd&include_last_updated_at=true`를 60초마다 조회. 조회 시각과 공급자 갱신 시각을 따로 저장 | 실행을 시작한 시점부터 쌓이는 가격 스냅샷이다. 공급자 갱신 시각이 같으면 같은 관측이다. [현재가 API](https://docs.coingecko.com/reference/simple-price) |
+| SOL 종합 현물가 | (선택) 로컬 수집기 `datrisk collect-spot`이 `/simple/price`를 60초마다 조회. 운영에는 상시 프로세스를 두지 않는다(2026-12-07 결정: VM 없음). 노트북이 켜져 있을 때만 쌓이는 보조 시계열이다 | 운영의 분 단위 SOL 가격은 SOL/USDC 풀 1분봉으로 대신한다. [현재가 API](https://docs.coingecko.com/reference/simple-price) |
 | SOL 종합가격 이력 | `/coins/solana/market_chart?vs_currency=usd&days=1`을 12시간마다 호출해 최근 24시간의 약 5분 간격 관측을 누적. 더 오래된 이력은 시간 단위로 백필 | 과거 구간의 명시적 `interval=1m`은 Enterprise 베타(2026-06-01 이후, 요청당 1일), `interval=5m`도 Enterprise 전용(요청당 10일). Analyst의 시간 단위 요청은 최대 100일. [최근 시세](https://docs.coingecko.com/reference/coins-id-market-chart) · [기간 조회](https://docs.coingecko.com/reference/coins-id-market-chart-range) |
 | Solana DEX 풀 | SOL/USDC 한 풀과 DAT 관련 풀부터 `/onchain/networks/solana/pools/{pool}/ohlcv/minute`로 1분 OHLCV 수집. `aggregate=1`, `currency=usd`, 대상 토큰 지정 | Analyst는 풀 추적 시작 시점까지 조회 가능(가장 이른 시점은 2021-09). 요청당 최대 1,000봉·6개월. 가장 오래된 봉의 시작 시각에서 1초를 뺀 값을 `before_timestamp`로 넘긴다. 프로젝트 키로 같은 풀의 `ohlcv/second?aggregate=1`도 확인했다. [풀 OHLCV](https://docs.coingecko.com/reference/pool-ohlcv-contract-address) |
 
@@ -145,8 +145,8 @@ Analyst 키로 엔티티·보유 차트(`days=max`)·거래내역(전체 페이�
 
 | 값 | 1순위 | 2순위 | 3순위 |
 |---|---|---|---|
-| 발행주식수 | SEC `data.sec.gov/api/xbrl/companyfacts/CIK##########.json`의 `dei:EntityCommonStockSharesOutstanding` (as-of = `filed`일) | yfinance `fast_info.shares` 스냅샷(현재값만 제공). CoinGecko `amount / amount_per_share`는 오래된 값일 수 있어 비교용(F4: DFDV 32.6M vs 40.05M) | `core.manual_shares`(8-K·보도자료의 ATM 발행·자사주 매입. `source_url` 필수) |
-| 평균 원가 | CoinGecko 엔티티 `average_entry_value_usd`(0·null이 아닐 때) | 거래내역 `average_entry_value_usd` 또는 `Σtransaction_value_usd / Σholding_net_change`(0인 행 제외. 제외 비율 기록) | `core.manual_cost_basis`(10-Q·보도자료 평균 매입가, `as_of`·`source_url` 필수). **FWDI·DFDV는 사실상 이 경로가 기본** |
+| 발행주식수 | SEC `data.sec.gov/api/xbrl/companyfacts/CIK##########.json`의 `dei:EntityCommonStockSharesOutstanding` (as-of = `filed`일) | yfinance `get_shares_full` 주식수 이력(날짜 다음 거래일부터 사용)과 `info.sharesOutstanding` 스냅샷. 같은 날이면 SEC 우선, 날짜가 더 최근이면 최근 값. CoinGecko `amount / amount_per_share`는 비교용(F4) | `core.manual_shares`(8-K·보도자료의 ATM 발행·자사주 매입. `source_url` 필수) |
+| 평균 원가 | `core.manual_cost_basis`(10-Q·보도자료 평균 매입가, `source_url` 필수) | CoinGecko 엔티티 `average_entry_value_usd`(현재값 스냅샷) | 금액이 있는 매입의 가중평균 `Σvalue_usd / Σholding_net_change`. **CoinGecko 거래별 `average_entry_value_usd`는 그 거래의 단가이지 누적 평균이 아니다.** 금액이 있는 수량 비율(coverage)이 50% 미만이면 원가 여유를 계산하지 않는다(12/4 기준 UPXI 40%, HSDT 33%, KIDZ 11%) |
 | **부채·우선주·현금(EV, P0)** | SEC XBRL companyfacts(10-Q·10-K, as-of = `filed`일). 기업별 태그는 `config/companies.yaml`에 고정했다(2026-12-07 확인). 디지털 자산은 현금에 넣지 않는다. 같은 금액의 파생자산과 상계되는 파생부채(DFDV $225.9M)는 부채에 넣지 않는다 | yfinance `totalDebt`·`totalCash` 스냅샷(현재값만 제공). SEC 합계와 10% 넘게 다르면 10-Q 본문을 확인한다 | `core.manual_balance_sheet`: companyfacts에 없는 회사 자체 태그 항목(FWDI 관계사 차입금 $105M)과 분기 사이의 전환사채 발행·상환. `companies.yaml`의 `manual_balance_sheet`에서 적재하며 `source_url` 필수 |
 
 - SEC는 연락처가 포함된 User-Agent를 요구한다. `SEC_USER_AGENT` 환경변수로 받고 **repo에 하드코딩하지 않는다**. 요청은 초당 10회 이하로 제한한다.
@@ -297,6 +297,7 @@ LEFT JOIN LATERAL (
 | 하방 β | `r_S < 0`인 날만으로 추정한 β | 하락장 증폭 |
 | 변동성 비율 | `σ(r_P) / σ(r_S)` | β 보조 지표 |
 | 원가 여유 | `1 − C / S` | 양수: SOL이 그만큼 하락해야 원가에 닿음. 음수: 원가 회복에 `C/S − 1` 상승 필요(리스팅 요구 지표) |
+| 리스크 구간(v1) | 구성요소마다 `mart.band_score(x, good, bad)`: 원가 여유 +50% → 0, −75% → 100 / max(β60, 하방 β60) 1 → 0, 3 → 100 / `|ln mNAV|` 0 → 0, ln 3 → 100 / SOL/주 63일 변화 +10% → 0, −20% → 100 | 사용할 수 있는 구성요소만 가중평균한다. SOL 보유량이 0이면 점수를 매기지 않는다 |
 | 미실현 손익률 | `S / C − 1` | 보유 토큰 수익률 |
 | 희석 속도 | `ln(N_d / N_{d−63})` | 분기 단위 주식수 증가 |
 | 매입 강도 | `ln(H_d / H_{d−63})` | 분기 단위 SOL 증가 |
@@ -389,7 +390,7 @@ flowchart LR
     F --> Q["quality gate → publish"]
   end
   CG[(CoinGecko Pro API)] --> I
-  CG --> S["상시 수집기 · 60초 시세 조회"]
+  CG -. "선택: 로컬 60초 시세" .-> S["로컬 수집기 (노트북)"]
   S --> PG
   EQ[(주가 EOD)] --> I
   SEC[(SEC EDGAR)] --> I
@@ -406,7 +407,7 @@ flowchart LR
 | 구성요소 | 실행 위치 | 트리거 | 비밀값 |
 |---|---|---|---|
 | 배치 에이전트(`datrisk` CLI) | GitHub Actions `ubuntu-latest` | cron + `workflow_dispatch` | `COINGECKO_API_KEY`, `SEC_USER_AGENT`, `DATABASE_URL`(pipeline_rw) (GitHub Secrets) |
-| 분당 시세 수집기 | GCP e2-micro VM(us-east1)의 systemd 서비스(`deploy/gcp/`). 로컬에서는 Docker Compose | 60초마다 조회, 1시간마다 Neon에 기록(VM의 스풀 파일에 대기) | CoinGecko 키, `DATABASE_URL`(VM의 `/etc/datrisk/collector.env`, root 전용) |
+| 분당 시세 수집기(선택) | 로컬 Docker Compose(`--profile collector`). 운영에는 두지 않는다. GCP VM 스크립트(`deploy/gcp/`)는 필요할 때를 위해 남겨 둔다 | 60초마다 조회, 10분마다 기록 | CoinGecko 키, `DATABASE_URL` |
 | 정규화·지표·예측 | Neon PostgreSQL | 배치가 기록 | – |
 | 대시보드 | Vercel (Next.js App Router, 서버 컴포넌트) | 요청 시 렌더링, `revalidate: 300` | `DATABASE_URL_READONLY`(dashboard_ro), `COINGECKO_API_KEY` (서버 전용) |
 | 실시간 가격 | Vercel 서버 라우트 `/api/live` | 브라우저 요청, 60초 캐시 | 위와 동일. 브라우저에는 키를 전달하지 않음 |
@@ -428,7 +429,7 @@ flowchart LR
 
 | Cron | 이름 | 내용 |
 |---|---|---|
-| 상시 프로세스 (60초) | **spot** | SOL 종합가격 조회. 중단 시 누락 분은 그대로 두고 별도 5분 시계열을 표시. 조회 결과는 스풀 파일에 쌓았다가 운영(VM)은 1시간마다, 로컬 compose는 10분마다 한 번의 연결로 기록한다(기록 한 번 = `ops.runs` 한 행). DB가 응답하지 않으면 스풀을 유지했다가 다음 기록 때 함께 쓴다 |
+| 로컬 (선택, 60초) | **spot** | 노트북에서 SOL 종합가격을 조회해 스풀 파일에 쌓았다가 10분마다 기록한다. 운영에서는 crypto-refresh의 5분 시계열과 pool-minute의 SOL/USDC 1분봉이 분 단위 가격을 대신한다 |
 | `7 * * * *` | **pool-minute** | 매시간 풀별로 완료된 1분봉을 이전 수집 시각까지 겹쳐 조회하고 upsert. 첫 백필은 최근 7일. SOL/USDC는 같은 배치에서 직전 1시간의 완료된 1초봉도 페이지 단위로 조회 |
 | `30 22 * * 1-5` | **daily-close** | 전체: ingest → ETL → SQL mart → 리스크 → LightGBM 추론 → Chronos-2(시나리오 그리드) → 채점 → publish. 예측 원점 = 당일 거래일 |
 | `15 1,13 * * *` | **crypto-refresh** | 주말 포함 하루 2회: SOL 최근 24시간의 5분 가격, 트레저리 스냅샷·거래내역, SOL, 온체인. 주가는 직전 종가를 유지하고 `equity_stale`로 표시. **새 매입 공시 감지** 시 이벤트로 기록. 예측은 다시 만들지 않음 |
@@ -496,7 +497,7 @@ Analyst 접근은 2026-12-31에 끝난다. Demo로 내려가면 `holding_chart`�
 | **12/14 (월)** | 온체인 패널과 예측·스트레스 UI 검증, README(설정, `.env.example`, How CoinGecko/Solana is used, 스크린샷), 3분 데모 영상. 월요일 장마감 run 검증 | 온체인 데이터 시연, 새 클론에서 실행 성공, 영상 준비 |
 | **12/15 (화)** | 버퍼, **12:00 UTC까지 제출**(마감 23:59 UTC) | 제출 완료 |
 
-**진행 상황(2026-12-07)**: 12/7과 12/8 항목을 마쳤다. 데이터 소스 실측, `companies.yaml`, 마이그레이션 001·002, 수집 클라이언트, 원본 → `core` ETL, 전체 백필(요청 101건, 실패 0건), 분당 시세 수집기를 구현했다. 12/7 항목 중 GitHub runner에서의 주가 소스 접근 테스트는 Actions를 처음 가동하는 12/9에 함께 한다.
+**진행 상황(2026-12-07)**: 12/7·12/8·12/9 항목을 마쳤다. 데이터 소스 실측, `companies.yaml`, 마이그레이션 001–003, 수집 클라이언트, 원본 → `core` ETL, 전체 백필(요청 101건, 실패 0건), as-of 규칙, SQL 지표·β·리스크(`datrisk build`, 품질 게이트와 게시 트랜잭션), GitHub Actions 워크플로(`ci.yml`, `pipeline.yml`)를 구현했다. 운영 수집은 VM 없이 Actions로 한다. Actions는 GitHub 푸시와 저장소 비밀값(Neon `DATABASE_URL` 등) 등록 후 가동된다.
 
 **범위 축소 순서**: P2(RPC 보유량 교차 검증, 홀더 차트, fine-tuning, LLM 노트)부터 제외한다. 다음은 P1(스트레스 그리드 7 → 3개, 백테스트 원점 26 → 12, 전체 엔티티 확장은 해커톤 이후)이다. **해커톤 P0(수집, 원본·정규화 데이터 적재, 지표·리스크, 기본 시나리오 예측, 온체인 패널 1개 이상, Actions 자동 갱신, README·영상)은 유지한다.**
 
