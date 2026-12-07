@@ -156,8 +156,12 @@ class Yahoo:
         )
         return payload if status == 200 else None
 
-    def shares_history(self, ticker: str, start: dt.date) -> list[dict] | None:
-        """Share counts by date (Yahoo). Fills the gaps between quarterly SEC cover-page counts."""
+    def shares_history(self, ticker: str, start: dt.date, allow_empty: bool = False) -> list[dict] | None:
+        """Share counts by date (Yahoo). Fills the gaps between quarterly SEC cover-page counts.
+
+        allow_empty: a short incremental window can have no new counts (STKE often reports none for
+        months); that is a normal response, not a failure. A full backfill that comes back empty is.
+        """
         params = {"ticker": ticker, "start": start.isoformat()}
         fetched_at = utcnow()
         try:
@@ -168,7 +172,7 @@ class Yahoo:
                 rows = [
                     {"date": idx.date().isoformat(), "shares": int(v)} for idx, v in s.items() if v and v > 0
                 ]
-            status, error = (200, None) if rows else (None, "empty share history")
+            status, error = (200, None) if rows or allow_empty else (None, "empty share history")
         except Exception as e:  # noqa: BLE001 - same as history()
             rows, status, error = None, None, f"{type(e).__name__}: {e}"
         self.run.record(

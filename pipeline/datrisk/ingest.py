@@ -158,7 +158,9 @@ def equities(yahoo: Yahoo, companies: list[dict], backfill: bool, today: dt.date
     for c in companies:
         yahoo.history(c["ticker"], start)
         yahoo.info(c["ticker"])
-        yahoo.shares_history(c["ticker"], EQUITY_START if backfill else today - dt.timedelta(days=60))
+        yahoo.shares_history(
+            c["ticker"], EQUITY_START if backfill else today - dt.timedelta(days=60), allow_empty=not backfill
+        )
 
 
 def lst(rpc: SolanaRpc, companies: list[dict]) -> None:
