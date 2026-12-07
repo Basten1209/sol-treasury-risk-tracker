@@ -29,7 +29,7 @@ services:
   spot-collector:
     profiles: ["collector"]
     build: .
-    command: ["sh", "-c", "datrisk migrate && exec datrisk collect-spot"]
+    command: ["sh", "-c", "datrisk migrate && exec datrisk collect-spot --flush-every 600"]
     environment:
       DATABASE_URL: postgresql://pipeline_rw:${POSTGRES_PASSWORD:-change-me}@postgres:5432/datrisk
       COINGECKO_API_KEY: ${COINGECKO_API_KEY:-}

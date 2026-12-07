@@ -21,18 +21,24 @@ pytestmark = pytest.mark.skipif(not ADMIN_URL, reason="DATRISK_TEST_DATABASE_URL
 
 
 @pytest.fixture()
-def conn():
+def db_url():
+    """URL of a fresh, empty database that is dropped after the test."""
     name = f"datrisk_test_{uuid.uuid4().hex[:8]}"
     with psycopg.connect(ADMIN_URL, autocommit=True) as admin:
         admin.execute(f'CREATE DATABASE "{name}"')
     params = conninfo_to_dict(ADMIN_URL)
     params["dbname"] = name
     try:
-        with psycopg.connect(make_conninfo(**params), autocommit=True) as c:
-            yield c
+        yield make_conninfo(**params)
     finally:
         with psycopg.connect(ADMIN_URL, autocommit=True) as admin:
             admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+@pytest.fixture()
+def conn(db_url):
+    with psycopg.connect(db_url, autocommit=True) as c:
+        yield c
 
 
 def test_migrate_is_idempotent(conn):
@@ -122,3 +128,33 @@ def test_raw_to_core_etl(conn):
     again = etl.run_etl(conn)  # replaying every run changes nothing
     assert again["core.treasury_transactions"] == 3
     assert conn.execute("SELECT count(*) FROM core.treasury_transactions").fetchone()[0] == 3
+
+
+def test_collector_flushes_spool_in_one_run(conn, db_url, tmp_path):
+    import json
+
+    from datrisk import collector
+
+    migrate.migrate(conn, settings.MIGRATIONS_DIR)
+    spool = tmp_path / "spot.jsonl"
+
+    def rec(ts, price, status=200):
+        payload = {"solana": {"usd": price, "last_updated_at": ts}} if status == 200 else None
+        return {"fetched_at": "2026-12-07T01:00:00+00:00", "status": status, "payload": payload,
+                "elapsed_ms": 120, "error": None if status == 200 else "HTTP 503"}  # fmt: skip
+
+    # a leftover from a failed flush is written first, then the current spool
+    leftover = spool.with_name("spot.jsonl.flushing")
+    leftover.write_text(json.dumps(rec(1796604000, 60.5)) + "\n")
+    for r in (rec(1796604060, 60.6), rec(0, 0, status=503), rec(1796604060, 60.6)):
+        collector.append(spool, r)
+
+    assert collector.flush(db_url, spool) == 4
+    assert not spool.exists() and not leftover.exists()
+    prices = conn.execute("SELECT count(*) FROM core.coin_prices WHERE series = 'spot'").fetchone()[0]
+    assert prices == 2  # duplicate provider timestamp collapses to one row
+    statuses = conn.execute(
+        "SELECT r.status, count(q.*) FROM ops.runs r JOIN ops.requests q USING (run_id) GROUP BY r.run_id, r.status"
+    ).fetchall()
+    assert sorted(statuses) == [("partial", 3), ("succeeded", 1)]
+    assert collector.flush(db_url, spool) == 0  # nothing left
