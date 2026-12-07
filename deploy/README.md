@@ -38,7 +38,14 @@ Repository secrets (Settings → Secrets and variables → Actions), set by the 
 Schedules start once the workflow is on the default branch. `workflow_dispatch`
 runs a job by hand (`daily-close`, `crypto-refresh`, `pool-minute`, `weekly`, `backfill`).
 
-## 3. Optional: GCP VM for the 60-second collector
+## 3. Vercel (dashboard)
+
+1. Import the GitHub repository in Vercel and set **Root Directory** to `web`.
+2. Environment variables (Production): `DATABASE_URL_READONLY` (the Neon string with the `dashboard_ro` user and its password) and `COINGECKO_API_KEY` (server only; never `NEXT_PUBLIC_`).
+3. Create the role once against Neon: `DATABASE_URL="$NEON_DATABASE_URL" DATABASE_URL_READONLY=<that string> uv run datrisk grant-readonly`.
+4. Deploy. Pages are prerendered at build time and revalidated every 5 minutes, so the build needs the database to be reachable.
+
+## 4. Optional: GCP VM for the 60-second collector
 
 ```bash
 gcloud auth login                                  # once, in your own terminal

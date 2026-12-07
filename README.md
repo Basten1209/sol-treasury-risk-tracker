@@ -3,67 +3,82 @@
 A dashboard that tracks the risk of public companies holding SOL (digital asset treasury companies, "DATs").
 For each company it builds daily time series of:
 
-- **mNAV**: enterprise value (market cap + debt + preferred − cash) relative to the value of its SOL holdings.
-- **Cost-basis cushion**: how far SOL can fall before holdings drop below cost.
-- **Realized leverage**: rolling β of the stock against SOL.
+- **mNAV**: enterprise value (market cap + debt + preferred − cash) relative to the value of its SOL holdings, next to the market-cap version.
+- **SOL vs cost**: how far SOL can fall before the holdings are worth less than they cost, or how far under water they already are.
+- **Realized leverage**: rolling and downside β of the stock against SOL, measured at the US close.
 - **Dilution vs. accumulation**: SOL per share over time.
 
-It also forecasts how each company's stock price and premium (mNAV) may move under SOL price scenarios, using LightGBM for SOL covariates and Chronos-2 for the stock.
+It also shows how each company's share price and mNAV may move under SOL price scenarios (Chronos-2, conditioned on ten SOL paths), and publishes the backtest that says how far to trust that.
 
-> **Status (2026-12-07): ingest.** The pipeline collects CoinGecko, SEC EDGAR, yfinance and Solana RPC data into PostgreSQL (raw JSONB, then normalized `core` tables), and a collector records the SOL spot price every minute. Metrics, risk scores, models and the dashboard are not built yet.
+> **Status (2026-12-07): working end to end locally.** Ingest, ETL, SQL metrics and risk scores, forecasts, backtest and all dashboard pages run on a local PostgreSQL. Production (Neon, GitHub Actions schedules, Vercel) is configured in this repository and waits for those accounts; see [`deploy/README.md`](deploy/README.md).
 > The implementation plan (in Korean) is at [`docs/implementation-plan.md`](docs/implementation-plan.md); measured API formats are in [`docs/coingecko-api-catalog.md`](docs/coingecko-api-catalog.md).
+
+| Overview | Company: SOL scenarios |
+|---|---|
+| ![Overview risk table](docs/screenshots/overview.png) | ![Company page scenario explorer](docs/screenshots/company.png) |
+| **Stress test** | **Onchain (Solana)** |
+| ![Stress test matrix](docs/screenshots/stress.png) | ![Onchain page](docs/screenshots/onchain.png) |
 
 ## Hackathon
 
 **Superteam Earn × CoinGecko, Long Tail: Analytics, Data & Media track.** This repository was created on 2026-12-07, during the hackathon build window (from 2026-12-01). All content here was built during the hackathon.
 
-## Planned architecture
+## Architecture
 
 | Layer | Choice |
 |---|---|
-| Sources | CoinGecko API (public treasury holdings and transactions, SOL market data, Solana onchain pools), equity end-of-day prices, SEC EDGAR XBRL |
-| Batch pipeline | Python on a GitHub Actions schedule ([`pipeline.yml`](.github/workflows/pipeline.yml)): ingest → ETL → SQL metrics → LightGBM → Chronos-2 → publish |
+| Sources | CoinGecko API (public treasury holdings and transactions, SOL and BTC market data, Solana onchain pools), Solana RPC (LST stake pools), SEC EDGAR XBRL and filings, Yahoo Finance equity prices and share counts |
+| Batch pipeline | Python (`datrisk` CLI) on a GitHub Actions schedule ([`pipeline.yml`](.github/workflows/pipeline.yml)): ingest → ETL → SQL metrics and risk → LightGBM → Chronos-2 → publish |
 | Intraday prices | Scheduled jobs store 5-minute SOL prices (last 24 hours, twice a day) and 1-minute OHLCV for the SOL/USDC and DFDVx/SOL pools (hourly). An optional local collector samples the SOL spot price every minute |
-| Storage | One PostgreSQL database stores raw API payloads as JSONB, run manifests, normalized prices, metrics, forecasts and scores |
-| Dashboard | Next.js on Vercel. Reads PostgreSQL with a read-only role. Live prices come through a server-side CoinGecko proxy |
+| Storage | One PostgreSQL database: raw API payloads as JSONB (`raw`), run logs (`ops`), normalized data (`core`), metrics (`mart`), forecasts and scores (`ml`) |
+| Dashboard | Next.js 16 ([`web/`](web/)). Server components read PostgreSQL with a read-only role and cache for 5 minutes; live prices come through a server-side CoinGecko proxy |
+
+Point-in-time correctness: every input carries the time the market could know it (the session after an announcement or filing), and metrics for a session use only inputs available by that session's close.
 
 ## How CoinGecko API is used
 
-CoinGecko is the main data source. Every response is stored as JSONB in `raw.responses` and then normalized into `core` tables ([`pipeline/datrisk/ingest.py`](pipeline/datrisk/ingest.py), [`pipeline/datrisk/etl.py`](pipeline/datrisk/etl.py)). Measured response formats and quirks are in [`docs/coingecko-api-catalog.md`](docs/coingecko-api-catalog.md).
+CoinGecko is the main data source. Every response is stored as JSONB in `raw.responses` and then normalized into `core` tables ([`pipeline/datrisk/ingest.py`](pipeline/datrisk/ingest.py), [`pipeline/datrisk/etl.py`](pipeline/datrisk/etl.py)). Measured response formats and quirks (for example CoinGecko's own `m_nav` follows a different definition, and missing values arrive as 0) are in [`docs/coingecko-api-catalog.md`](docs/coingecko-api-catalog.md).
 
 | Endpoint | Stored as | Used for |
 |---|---|---|
 | `/companies/public_treasury/solana` | `core.treasury_company_snapshots` | All public companies holding SOL |
 | `/public_treasury/{entity_id}` | `core.treasury_snapshots` | Holdings, cost basis, CoinGecko's own mNAV (reference only) |
-| `/public_treasury/{entity_id}/transaction_history` | `core.treasury_transactions` | Every purchase and sale, the source of the holdings history |
-| `/coins/{id}/market_chart/range`, `/coins/{id}/market_chart` | `core.coin_prices` | SOL hourly (US close alignment), SOL/BTC daily since 2020, 5-minute SOL |
-| `/simple/price` | `core.coin_prices` (spot) | SOL every 60 seconds |
-| `/coins/{id}/ohlc/range` | `core.coin_ohlc_daily` | Realized volatility |
+| `/public_treasury/{entity_id}/transaction_history` | `core.treasury_transactions` | Every purchase and sale, the source of the holdings history and cost basis |
+| `/coins/{id}/market_chart/range`, `/coins/{id}/market_chart` | `core.coin_prices` | SOL hourly (US close alignment), SOL/BTC daily since 2020 (SOL model), 5-minute SOL |
+| `/coins/{id}/ohlc/range` | `core.coin_ohlc_daily` | Parkinson volatility features |
+| `/simple/price` | `core.coin_prices` (spot), `/api/live` | Live SOL and DFDVx on the dashboard; optional 60-second collector |
 | `/global` | `core.market_snapshots` | Market regime features, fear and greed index |
-| `/onchain/networks/solana/pools/{pool}/ohlcv/{timeframe}` | `core.onchain_ohlcv` | SOL/USDC and DFDVx/SOL candles (second to day) |
+| `/onchain/networks/solana/pools/{pool}/ohlcv/{timeframe}` | `core.onchain_ohlcv` | SOL/USDC and DFDVx/SOL candles, second to day |
 
 ## How Solana is used
 
-_Planned. This section will be completed when implemented._ The dashboard will use onchain Solana data: 24/7 prices and liquidity of tokenized DAT stocks (DFDVx), and the exchange rates of liquid staking tokens issued by treasury companies (dfdvSOL, fwdSOL), read directly from their stake pool accounts over Solana RPC ([`scripts/probe_lst_rpc.py`](scripts/probe_lst_rpc.py)).
+- **Tokenized treasury stock.** DFDVx, a tokenized DeFi Development share, trades 24/7 on Solana DEXes. The pipeline stores the largest DFDVx/SOL pool's daily, hourly and minute candles from CoinGecko's onchain API, and the Onchain page compares them with the Nasdaq close, so the stock can be read on weekends.
+- **Treasury liquid staking tokens.** dfdvSOL and fwdSOL are the LSTs of DeFi Development and Forward Industries. Their SOL value is read directly from the Sanctum stake pool accounts with `getMultipleAccounts` and decoded from the SPL Stake Pool layout (`total_lamports / pool_token_supply`), because their market prices are stale or too thinly traded to use ([`pipeline/datrisk/etl.py`](pipeline/datrisk/etl.py), `parse_stake_pools`).
+- **Minute-level SOL.** The Orca SOL/USDC pool's 1-minute candles stand in for an always-on price collector.
+
+## Forecasts and how far to trust them
+
+LightGBM quantile models of SOL are cross-validated against a random walk per quantile and used only where they win (on 2026-12-04 the random walk won all three quantiles, and the dashboard says so). Chronos-2 then forecasts each core company's share price under ten SOL paths. In a 26-origin backtest, knowing the actual SOL path cuts the 20-session error by about 40% against a random walk, while forecasting without it does not beat the random walk. The dashboard therefore presents scenario-conditional forecasts and publishes the full backtest on the Methodology page.
 
 ## Setup
 
 Requirements: [uv](https://docs.astral.sh/uv/), Docker, Node.js 22.
 
 ```bash
-cp .env.example .env            # fill in your own keys; never commit .env or any API key
-docker compose up -d --wait     # local PostgreSQL 17
-uv sync
-uv run datrisk migrate          # apply db/migrations
-uv run datrisk load-companies   # load config/companies.yaml
+cp .env.example .env              # fill in your own keys; never commit .env or any API key
+docker compose up -d --wait       # local PostgreSQL 17
+uv sync --extra ml                # add the ml extra for forecasts (torch, Chronos-2, LightGBM)
+uv run datrisk migrate            # apply db/migrations
 uv run datrisk ingest --backfill  # full history from all sources (about 100 requests, 1 minute)
-uv run datrisk report           # row counts and time ranges of the core tables
-uv run pytest                   # set DATRISK_TEST_DATABASE_URL to also run the database tests
+uv run datrisk build              # as-of rules, SQL metrics and risk scores, quality gate, publish
+uv run datrisk forecast           # SOL quantile paths, then Chronos-2 scenarios (downloads the model once)
+uv run datrisk build              # risk scores pick up the forecast
+uv run datrisk backtest           # optional: 26 weekly origins, five variants
+uv run datrisk grant-readonly     # dashboard role from DATABASE_URL_READONLY
+cd web && npm install && npm run dev   # http://localhost:3000
 ```
 
-`uv run datrisk ingest` without `--backfill` re-fetches recent windows; `--only treasury,market,onchain,sec,equities,lst` limits the sources. `uv run datrisk etl` rebuilds every `core` row from the stored raw payloads. The SOL spot collector runs in Docker locally (`docker compose --profile collector up -d --build`) and on a GCP VM in production; see [`deploy/README.md`](deploy/README.md) for Neon, the VM and costs.
-
-Dashboard: `cd web && npm install && npm run dev`.
+Tests: `uv run pytest` (set `DATRISK_TEST_DATABASE_URL` to also run the database tests). `uv run datrisk report` prints row counts and time ranges; `uv run datrisk etl` rebuilds every `core` row from the stored raw payloads.
 
 Data probes write to the gitignored `data/local/`:
 
@@ -75,4 +90,4 @@ Data probes write to the gitignored `data/local/`:
 
 ## Attribution and disclaimer
 
-Market and treasury data will be provided by [CoinGecko](https://www.coingecko.com/) and attributed wherever shown. Nothing in this project is financial advice.
+Market, treasury and onchain data are provided by [CoinGecko](https://www.coingecko.com/) and attributed on every dashboard page. Filings come from SEC EDGAR, equity prices from Yahoo Finance. Nothing in this project is financial advice.

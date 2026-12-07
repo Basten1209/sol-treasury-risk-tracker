@@ -497,7 +497,7 @@ Analyst 접근은 2026-12-31에 끝난다. Demo로 내려가면 `holding_chart`�
 | **12/14 (월)** | 온체인 패널과 예측·스트레스 UI 검증, README(설정, `.env.example`, How CoinGecko/Solana is used, 스크린샷), 3분 데모 영상. 월요일 장마감 run 검증 | 온체인 데이터 시연, 새 클론에서 실행 성공, 영상 준비 |
 | **12/15 (화)** | 버퍼, **12:00 UTC까지 제출**(마감 23:59 UTC) | 제출 완료 |
 
-**진행 상황(2026-12-07)**: 12/7·12/8·12/9 항목을 마쳤다. 데이터 소스 실측, `companies.yaml`, 마이그레이션 001–003, 수집 클라이언트, 원본 → `core` ETL, 전체 백필(요청 101건, 실패 0건), as-of 규칙, SQL 지표·β·리스크(`datrisk build`, 품질 게이트와 게시 트랜잭션), GitHub Actions 워크플로(`ci.yml`, `pipeline.yml`)를 구현했다. 운영 수집은 VM 없이 Actions로 한다. Actions는 GitHub 푸시와 저장소 비밀값(Neon `DATABASE_URL` 등) 등록 후 가동된다.
+**진행 상황(2026-12-07)**: 12/7–12/13 항목을 로컬에서 끝까지 구현했다. 수집과 ETL, as-of 규칙, SQL 지표와 리스크(`datrisk build`), LightGBM SOL 분위 모델과 Chronos-2 시나리오 예측(`datrisk forecast`, 단계별 별도 프로세스), 백테스트(`datrisk backtest`: 20거래일 WQL oracle 0.0366, 랜덤워크 0.0627, SOL 보합 가정 0.0824), 대시보드 전 화면(Overview, Company, Stress test, Onchain, Methodology)과 GitHub Actions 워크플로를 만들었다. LightGBM은 교차검증에서 세 분위 모두 랜덤워크에 져서 SOL 경로는 랜덤워크로 생성된다(대시보드에 공개). 남은 일은 계정이 필요한 배포다: Neon 프로젝트, GitHub 저장소 비밀값과 푸시(Actions 가동, runner의 yfinance 접근 확인), Vercel 연결, 3분 데모 영상.
 
 **범위 축소 순서**: P2(RPC 보유량 교차 검증, 홀더 차트, fine-tuning, LLM 노트)부터 제외한다. 다음은 P1(스트레스 그리드 7 → 3개, 백테스트 원점 26 → 12, 전체 엔티티 확장은 해커톤 이후)이다. **해커톤 P0(수집, 원본·정규화 데이터 적재, 지표·리스크, 기본 시나리오 예측, 온체인 패널 1개 이상, Actions 자동 갱신, README·영상)은 유지한다.**
 

@@ -3,7 +3,7 @@ import { riskLevel } from "@/lib/format";
 
 export function Card({ title, subtitle, children, className = "" }: { title?: string; subtitle?: ReactNode; children: ReactNode; className?: string }) {
   return (
-    <section className={`rounded-xl border border-border bg-surface p-4 sm:p-5 ${className}`}>
+    <section className={`min-w-0 rounded-xl border border-border bg-surface p-4 sm:p-5 ${className}`}>
       {title && <h2 className="text-sm font-semibold">{title}</h2>}
       {subtitle && <p className="mt-0.5 text-xs text-muted">{subtitle}</p>}
       <div className={title ? "mt-3" : ""}>{children}</div>

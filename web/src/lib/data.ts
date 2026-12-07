@@ -207,7 +207,9 @@ export async function getCompany(ticker: string): Promise<CompanyDetail | null> 
     ),
     query<SeriesPoint>(
       `SELECT f.session_date::text AS t, f.close::float8 AS close,
-              (f.nav / NULLIF(f.shares, 0))::float8 AS nav_ps, (f.ev / NULLIF(f.shares, 0))::float8 AS ev_ps,
+              -- per-share values only where the share count is trusted (market cap present)
+              CASE WHEN f.market_cap IS NOT NULL THEN (f.nav / NULLIF(f.shares, 0))::float8 END AS nav_ps,
+              CASE WHEN f.market_cap IS NOT NULL THEN (f.ev / NULLIF(f.shares, 0))::float8 END AS ev_ps,
               f.mnav::float8 AS mnav, f.mnav_mcap::float8 AS mnav_mcap, f.holdings::float8 AS holdings,
               f.sol_usclose::float8 AS sol, f.avg_cost::float8 AS avg_cost, f.beta_60, f.downside_beta_60,
               r.risk_score
