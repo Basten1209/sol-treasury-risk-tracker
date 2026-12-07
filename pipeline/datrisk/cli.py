@@ -7,6 +7,7 @@ uv run datrisk ingest [--backfill] [--only treasury,market,onchain,sec,equities,
 uv run datrisk etl [--run-id RUN_ID]
 uv run datrisk collect-spot [--interval 60] [--flush-every 0] [--spool-dir DIR] [--iterations N]
 uv run datrisk build
+uv run datrisk grant-readonly
 uv run datrisk report
 """
 
@@ -133,6 +134,20 @@ def cmd_build(args: argparse.Namespace) -> int:
     return 0 if result["status"] == "published" else 1
 
 
+def cmd_grant_readonly(args: argparse.Namespace) -> int:
+    import os
+
+    from datrisk import roles
+
+    settings.load_dotenv()
+    url = os.environ.get("DATABASE_URL_READONLY", "").strip()
+    if not url:
+        raise SystemExit("DATABASE_URL_READONLY is not set (environment or .env).")
+    with _connect() as conn:
+        print(roles.grant_readonly(conn, url))
+    return 0
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     from datrisk import report
 
@@ -185,6 +200,9 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser(
         "build", help="as-of timestamps, mart metrics and risk; publish if the gate passes"
     ).set_defaults(func=cmd_build)
+    sub.add_parser(
+        "grant-readonly", help="create or update the dashboard role from DATABASE_URL_READONLY"
+    ).set_defaults(func=cmd_grant_readonly)
     sub.add_parser("report", help="row counts and time ranges of core tables").set_defaults(func=cmd_report)
 
     args = parser.parse_args(argv)
