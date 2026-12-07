@@ -14,6 +14,9 @@ Variants, all on the split-adjusted log share price:
   8 oracle_onchain_known  5 + the activity that actually happened over the forecast window,
                   as known-future covariates. A diagnostic upper bound: if even the realized
                   activity does not help, a model forecasting activity cannot either.
+  9 beta_line     last price + shrunk beta x the SOL path that happened, normal residual band
+ 10 blend         the quantile average of 5 and 9: what production publishes
+                  (forecast.combine), with the SOL path known
 
 The gap between 4 and 5 is the cost of not knowing SOL, which is why the
 dashboard shows forecasts per SOL scenario rather than one number.
@@ -32,10 +35,12 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from datrisk.forecast import (
+    CHRONOS_WEIGHT,
     HORIZON,
     ONCHAIN_COVARIATES,
     QUANTILES,
     _is_level,
+    beta_line,
     build_context,
     chain_covariates,
     future_frame,
@@ -54,6 +59,8 @@ VARIANTS = (
     "past_cov_onchain",
     "oracle_onchain",
     "oracle_onchain_known",
+    "beta_line",
+    "blend",
 )
 EVAL_HORIZONS = (5, 10, 20)
 Z = {0.05: -1.6449, 0.1: -1.2816, 0.25: -0.6745, 0.5: 0.0, 0.75: 0.6745, 0.9: 1.2816, 0.95: 1.6449}
@@ -105,12 +112,13 @@ def backtest(conn: psycopg.Connection, n_origins: int = 26, step: int = 5) -> di
         preds["univariate"] = predict_prices(pipe, target_only, None)
         preds["past_cov"] = predict_prices(pipe, ctx.drop(columns=["log_sol", "log_cost_ratio"]), None)
         preds["sol_forecast"] = predict_prices(pipe, ctx, future_frame(ctx, state, origin, np.zeros(HORIZON)))
-        oracle_frames = []
+        oracle_frames, oracle_paths = [], {}
         for t in tickers:
             realized = sol_actual[t].reindex(dates).ffill()
             path = np.log(realized.to_numpy() / state[t]["sol"])
             if np.isnan(path).any():
                 path = np.nan_to_num(path, nan=0.0)
+            oracle_paths[t] = path
             oracle_frames.append(future_frame(ctx[ctx["item_id"] == t], state, origin, path))
         oracle_future = pd.concat(oracle_frames, ignore_index=True)
         preds["oracle"] = predict_prices(pipe, ctx, oracle_future)
@@ -145,7 +153,12 @@ def backtest(conn: psycopg.Connection, n_origins: int = 26, step: int = 5) -> di
                 for v in (v for v in VARIANTS if v in preds):
                     g = preds[v][preds[v]["item_id"] == t].sort_values("timestamp")
                     qcols = sorted((c for c in g.columns if _is_level(c)), key=float)
-                    qsets[v] = g[qcols].to_numpy()[h - 1]
+                    qsets[v] = np.sort(g[qcols].to_numpy()[h - 1])
+                if np.isfinite(state[t]["resid_sd"]):
+                    qsets["beta_line"] = beta_line(state[t], oracle_paths[t])[h - 1]
+                    qsets["blend"] = (
+                        CHRONOS_WEIGHT * qsets["oracle"] + (1 - CHRONOS_WEIGHT) * qsets["beta_line"]
+                    )
                 for v, qs in qsets.items():
                     records.append({
                         "variant": v, "ticker": t, "horizon": h, "origin": str(origin),

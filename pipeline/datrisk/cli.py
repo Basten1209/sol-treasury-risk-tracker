@@ -9,6 +9,7 @@ uv run datrisk collect-spot [--interval 60] [--flush-every 0] [--spool-dir DIR] 
 uv run datrisk build
 uv run datrisk forecast [--origin YYYY-MM-DD]
 uv run datrisk backtest [--origins 26] [--step 5]
+uv run datrisk experiment [--kind all|sol|dat] [--origins 26] [--step 5]
 uv run datrisk grant-readonly
 uv run datrisk report
 """
@@ -172,6 +173,29 @@ def cmd_backtest(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_experiment(args: argparse.Namespace) -> int:
+    import json
+    import subprocess
+
+    if args.kind == "all":  # separate processes, as in forecast
+        for kind in ("sol", "dat"):
+            cmd = [sys.executable, "-m", "datrisk.cli", "experiment", "--kind", kind,
+                   "--origins", str(args.origins), "--step", str(args.step)]  # fmt: skip
+            code = subprocess.run(cmd, check=False).returncode
+            if code:
+                return code
+        return 0
+    from datrisk import experiments
+
+    with _connect() as conn:
+        if args.kind == "sol":
+            result = experiments.sol_experiment(conn)
+        else:
+            result = experiments.dat_experiment(conn, n_origins=args.origins, step=args.step)
+    print(json.dumps(result, indent=2, default=str), flush=True)
+    return 0
+
+
 def cmd_grant_readonly(args: argparse.Namespace) -> int:
     import os
 
@@ -250,6 +274,16 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--origins", type=int, default=26, help="number of origins")
     p.add_argument("--step", type=int, default=5, help="sessions between origins")
     p.set_defaults(func=cmd_backtest)
+    p = sub.add_parser(
+        "experiment",
+        help="covariate, transform and target ablations for both forecast stages; needs --extra ml",
+    )
+    p.add_argument(
+        "--kind", choices=["all", "sol", "dat"], default="all", help="sol = LightGBM, dat = Chronos-2"
+    )
+    p.add_argument("--origins", type=int, default=26, help="dat: number of origins")
+    p.add_argument("--step", type=int, default=5, help="dat: sessions between origins")
+    p.set_defaults(func=cmd_experiment)
     sub.add_parser(
         "grant-readonly", help="create or update the dashboard role from DATABASE_URL_READONLY"
     ).set_defaults(func=cmd_grant_readonly)

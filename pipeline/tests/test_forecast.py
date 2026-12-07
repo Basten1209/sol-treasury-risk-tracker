@@ -94,7 +94,8 @@ def _chain(n=400):
 def test_chain_features_use_only_the_previous_complete_day():
     chain = _chain()
     sol = pd.Series(100.0, index=chain.index)
-    f = forecast.chain_features(chain, sol)
+    f = forecast.chain_transforms(chain, sol)
+    assert list(forecast.chain_features(chain, sol).columns) == forecast.ONCHAIN_FEATURES
     # fees double on day 200 (2024-07-19): the feature dated that day must not see it yet
     jump = chain.index[200]
     assert f.loc[jump, "fees_mom"] == 0.0
@@ -119,6 +120,38 @@ def test_chain_covariates_join_the_context_without_future_days():
     last = ctx.iloc[-1]
     prev_day = dates[-1] - pd.Timedelta(days=1)
     expected = np.log(chain["dex_volume_usd"].loc[prev_day - pd.Timedelta(days=6) : prev_day].mean())
-    assert math.isclose(last["log_dex_vol7"], expected)
+    assert math.isclose(last["dex_lvl"], expected)
     plain, _ = forecast.build_context(dat, dates[-1].date(), min_obs=60)
     assert not set(forecast.ONCHAIN_COVARIATES) & set(plain.columns)
+
+
+def test_beta_line_and_combine():
+    s = {"close": 10.0, "beta": 2.0, "resid_sd": 0.01}
+    path = np.array([0.1, 0.2])
+    line = forecast.beta_line(s, path)
+    assert line.shape == (2, 7)
+    assert np.allclose(line[:, 3], math.log(10) + 2 * path)  # median: beta x the SOL path
+    assert math.isclose(line[1, 5] - line[1, 3], 1.2816 * 0.01 * math.sqrt(2))
+    chronos = np.tile(np.linspace(2.0, 2.6, 7), (2, 1))[:, ::-1]  # crossed on purpose
+    both = forecast.combine(chronos, s, path)
+    assert np.allclose(both, 0.5 * np.sort(chronos, axis=1) + 0.5 * line)
+    alone = forecast.combine(chronos, {**s, "resid_sd": math.nan}, path)
+    assert np.allclose(alone, np.sort(chronos, axis=1))
+
+
+def test_build_context_beta_prefers_the_shrunk_estimate():
+    dates = pd.bdate_range("2025-01-06", periods=80)
+    sol = 100 * np.exp(np.linspace(0, 0.3, 80) + 0.02 * np.sin(np.arange(80)))
+    close = 2.0 * (sol / sol[0]) ** 1.5
+    dat = pd.DataFrame({
+        "ticker": "AAA", "date": dates, "close": close, "split_ratio": 1.0, "mnav_mcap": 0.8, "beta_60": 1.5,
+        "beta_shrunk": 1.3, "holdings": 1e6, "market_cap": 2e6, "ev": 2e6, "sol": sol, "avg_cost": 150.0,
+        "volume": 1e5,
+    })  # fmt: skip
+    _, state = forecast.build_context(dat, dates[-1].date(), min_obs=60)
+    assert state["AAA"]["beta"] == 1.3
+    # the price is exactly SOL^1.5, so the residual after beta 1.3 is 0.2 x the SOL return
+    r_sol = np.diff(np.log(sol))[-60:]
+    assert math.isclose(state["AAA"]["resid_sd"], float(pd.Series(0.2 * r_sol).std()), rel_tol=1e-9)
+    _, plain = forecast.build_context(dat.drop(columns="beta_shrunk"), dates[-1].date(), min_obs=60)
+    assert plain["AAA"]["beta"] == 1.5

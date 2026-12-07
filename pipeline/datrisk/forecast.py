@@ -2,8 +2,8 @@
 
 Stage A trains LightGBM quantile models of the SOL log return k calendar days
 ahead (k = 1..32) on SOL and BTC daily data since 2020, once with market
-features only and once adding Solana network activity (DefiLlama: DEX volume,
-chain fees, stablecoin supply, TVL in SOL), and checks each
+features only and once adding Solana network activity (DefiLlama: DEX volume
+momentum, 30-day changes of stablecoin supply and of TVL in SOL), and checks each
 quantile against a random walk (zero drift, 30-day realized volatility) with
 expanding-window cross-validation. Each of q10, q50 and q90 comes from
 whichever of the three had the lowest pinball loss, so a model is used only
@@ -13,8 +13,13 @@ Stage B feeds each core company's split-adjusted log price to Chronos-2 with
 past-only covariates (market-cap mNAV, beta, volume, and Solana network
 activity when the latest backtest shows it helps) and known-future ones
 (log SOL, log cost/SOL), once per SOL scenario: the three model paths and
-seven fixed stress paths. Within a scenario the SOL path is fixed, so mNAV is
-monotonic in the share price and price quantiles map to mNAV quantiles.
+seven fixed stress paths. Each Chronos-2 quantile is then averaged with the
+same quantile of a beta line (last price + shrunk beta x the SOL path, with a
+normal band from the 60-session residual volatility). In `datrisk experiment`
+the line alone beat Chronos-2 for DFDV and UPXI and Chronos-2 beat it for FWDI
+and HSDT; the average was close to the best for all four and beat Chronos-2
+alone at 5, 10 and 20 sessions. Within a scenario the SOL path is fixed, so
+mNAV is monotonic in the share price and price quantiles map to mNAV quantiles.
 
 Variables derived from the share price are never given as future covariates
 (plan 8.1): that would make the forecast an identity of the mNAV forecast.
@@ -39,16 +44,20 @@ QUANTILES = [0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95]
 SOL_ALPHAS = (0.1, 0.5, 0.9)
 MAX_DAYS = 32
 STRESS = (-0.40, -0.20, -0.10, 0.0, 0.10, 0.20, 0.40)
-LGBM_VER = "lgbm-v2"  # v2: optional Solana network activity features
+LGBM_VER = "lgbm-v3"  # v2: Solana network activity features; v3: without fee momentum (datrisk experiment)
 CHRONOS_MODEL = "amazon/chronos-2"
 Z = {0.1: -1.2815515655446004, 0.5: 0.0, 0.9: 1.2815515655446004}
 FEATURES = [
     "r1", "r3", "r7", "r14", "r30", "rv7", "rv30", "pk7", "pk30", "dd90",
     "btc_r1", "btc_r7", "btc_r30", "solbtc30", "volz30", "k",
 ]  # fmt: skip
-# Solana network activity, from the previous complete UTC day (core.chain_metrics_daily)
-ONCHAIN_FEATURES = ["dex_mom", "fees_mom", "stable_g30", "tvl_sol_g30"]
-ONCHAIN_COVARIATES = ["log_dex_vol7", "log_fees7", "log_stables"]
+# Solana network activity, from the previous complete UTC day (core.chain_metrics_daily). Chosen
+# with `datrisk experiment --kind sol` (2026-12-07): dropping fee momentum lowered the CV loss in
+# all six folds; year-over-year forms and volatility-scaled targets made it worse.
+ONCHAIN_FEATURES = ["dex_mom", "stable_g30", "tvl_sol_g30"]
+ONCHAIN_COVARIATES = ["dex_lvl", "fees_lvl", "stable_lvl"]
+Z7 = np.array([-1.6449, -1.2816, -0.6745, 0.0, 0.6745, 1.2816, 1.6449])  # normal scores of QUANTILES
+CHRONOS_WEIGHT = 0.5  # in the quantile average with the beta line
 LGBM_PARAMS = {
     "objective": "quantile", "n_estimators": 400, "learning_rate": 0.03, "num_leaves": 15, "min_child_samples": 200,
     "subsample": 0.8, "subsample_freq": 1, "colsample_bytree": 0.8, "random_state": 7, "verbose": -1,
@@ -113,28 +122,42 @@ def load_chain(conn: psycopg.Connection, chain: str = "solana") -> pd.DataFrame:
     return df.pivot_table(index="day", columns="metric", values="value").asfreq("D")
 
 
-def _mom(x: pd.Series) -> pd.Series:
-    """ln(7-day mean / 30-day mean): activity momentum."""
-    return np.log(x.rolling(7, min_periods=5).mean() / x.rolling(30, min_periods=20).mean())
+def chain_transforms(chain: pd.DataFrame, sol: pd.Series | None = None) -> pd.DataFrame:
+    """Every tested form of Solana network activity. A row dated d uses activity up to day d-1, the
+    last day complete at 00:00 UTC of d (and before a US close on d).
+
+    Flows (DEX volume `dex`, chain fees `fees`): log of the 7-day mean (`_lvl`), 7-day vs 30-day
+    mean (`_mom`), 30-day change of the 7-day mean (`_g30`), year-over-year change of the 30-day
+    mean (`_yoy`). Stocks (stablecoin supply `stable`, TVL in USD `tvl`, TVL in SOL `tvl_sol`):
+    log level and 30-, 90- and 365-day log changes. TVL in USD moves with the SOL price, so
+    `tvl_sol` (TVL / SOL price) is the deposit flow without the price."""
+    c = chain.shift(1)
+    nan = pd.Series(np.nan, index=c.index)
+    f = pd.DataFrame(index=c.index)
+    for col, name in (("dex_volume_usd", "dex"), ("chain_fees_usd", "fees")):
+        x = c[col].where(c[col] > 0) if col in c else nan
+        a7, a30 = x.rolling(7, min_periods=5).mean(), x.rolling(30, min_periods=20).mean()
+        f[f"{name}_lvl"] = np.log(a7)
+        f[f"{name}_mom"] = np.log(a7 / a30)
+        f[f"{name}_g30"] = f[f"{name}_lvl"] - f[f"{name}_lvl"].shift(30)
+        f[f"{name}_yoy"] = np.log(a30) - np.log(a30.shift(365))
+    tvl = c["tvl_usd"].where(c["tvl_usd"] > 0) if "tvl_usd" in c else nan
+    stocks = {
+        "stable": c["stablecoins_usd"].where(c["stablecoins_usd"] > 0) if "stablecoins_usd" in c else nan,
+        "tvl": tvl,
+        "tvl_sol": tvl / sol.reindex(c.index).ffill() if sol is not None else nan,
+    }
+    for name, x in stocks.items():
+        lvl = np.log(x)
+        f[f"{name}_lvl"] = lvl
+        for n, tag in ((30, "g30"), (90, "g90"), (365, "yoy")):
+            f[f"{name}_{tag}"] = lvl - lvl.shift(n)
+    return f
 
 
 def chain_features(chain: pd.DataFrame, sol: pd.Series) -> pd.DataFrame:
-    """Features dated d use activity up to day d-1, the last day complete at 00:00 UTC of d."""
-    c = chain.shift(1)
-    f = pd.DataFrame(index=c.index)
-    for col, name in (
-        ("dex_volume_usd", "dex_mom"),
-        ("chain_fees_usd", "fees_mom"),
-    ):
-        f[name] = _mom(c[col].where(c[col] > 0)) if col in c else np.nan
-    st = np.log(c["stablecoins_usd"]) if "stablecoins_usd" in c else pd.Series(np.nan, index=c.index)
-    f["stable_g30"] = st - st.shift(30)
-    if "tvl_usd" in c:
-        tvl_sol = np.log(c["tvl_usd"]) - np.log(sol.reindex(c.index).ffill())
-        f["tvl_sol_g30"] = tvl_sol - tvl_sol.shift(30)
-    else:
-        f["tvl_sol_g30"] = np.nan
-    return f
+    """The SOL model's activity features (ONCHAIN_FEATURES), dated as in chain_transforms."""
+    return chain_transforms(chain, sol)[ONCHAIN_FEATURES]
 
 
 def with_chain(feats: pd.DataFrame, chain: pd.DataFrame, sol: pd.Series) -> pd.DataFrame:
@@ -244,7 +267,7 @@ def load_dat(conn: psycopg.Connection, origin: dt.date) -> pd.DataFrame:
     rows = conn.execute(
         """SELECT f.ticker, f.session_date, f.close::float8, f.split_ratio::float8, f.mnav_mcap::float8,
                   f.beta_60, f.holdings::float8, f.market_cap::float8, f.ev::float8, f.sol_usclose::float8,
-                  f.avg_cost::float8, e.volume::float8
+                  f.avg_cost::float8, e.volume::float8, f.beta_60_shrunk
            FROM mart.features_daily f
            JOIN core.companies c USING (entity_id)
            LEFT JOIN core.equity_prices_daily e ON e.ticker = f.ticker AND e.session_date = f.session_date
@@ -253,23 +276,18 @@ def load_dat(conn: psycopg.Connection, origin: dt.date) -> pd.DataFrame:
         (origin,),
     ).fetchall()
     cols = ["ticker", "date", "close", "split_ratio", "mnav_mcap", "beta_60", "holdings", "market_cap", "ev",
-            "sol", "avg_cost", "volume"]  # fmt: skip
+            "sol", "avg_cost", "volume", "beta_shrunk"]  # fmt: skip
     df = pd.DataFrame(rows, columns=cols)
     df["date"] = pd.to_datetime(df["date"])
     return df
 
 
-def chain_covariates(chain: pd.DataFrame, idx: pd.DatetimeIndex) -> pd.DataFrame:
+def chain_covariates(
+    chain: pd.DataFrame, idx: pd.DatetimeIndex, cols: list[str] | None = None, sol: pd.Series | None = None
+) -> pd.DataFrame:
     """Past-only covariates on business days: a session closes at 20:00-21:00 UTC, before the
-    day's activity is complete, so session d sees activity up to day d-1."""
-    c = chain.shift(1)
-    out = pd.DataFrame(index=c.index)
-    for col, name in (
-        ("dex_volume_usd", "log_dex_vol7"),
-        ("chain_fees_usd", "log_fees7"),
-    ):
-        out[name] = np.log(c[col].where(c[col] > 0).rolling(7, min_periods=5).mean()) if col in c else np.nan
-    out["log_stables"] = np.log(c["stablecoins_usd"]) if "stablecoins_usd" in c else np.nan
+    day's activity is complete, so session d sees activity up to day d-1 (chain_transforms)."""
+    out = chain_transforms(chain, sol)[cols or ONCHAIN_COVARIATES]
     return out.reindex(idx, method="ffill")
 
 
@@ -306,7 +324,10 @@ def build_context(
             basis = "ev" if pd.notna(last["ev"]) else "mcap"
         else:
             shares, net, basis = None, None, None
+        beta, resid_sd = beta_fit(g, adj)
         state[ticker] = {
+            "beta": beta,
+            "resid_sd": resid_sd,
             "close": float(last["close"]),
             "sol": float(last["sol"]),
             "avg_cost": float(g["avg_cost"].ffill().iloc[-1]) if g["avg_cost"].notna().any() else None,
@@ -317,6 +338,36 @@ def build_context(
         }
     ctx = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
     return ctx, state
+
+
+def beta_fit(g: pd.DataFrame, adj: pd.Series, n: int = 60) -> tuple[float, float]:
+    """Beta for the beta line (60-session beta shrunk toward 1, else the raw 60-session beta,
+    else 1) and the sd of the daily return it leaves over the last `n` sessions."""
+    beta = 1.0
+    for col in ("beta_shrunk", "beta_60"):
+        if col in g and g[col].notna().any():
+            beta = float(g[col].ffill().iloc[-1])
+            break
+    r = np.log(adj).diff()
+    r_sol = np.log(g["sol"]).diff()
+    resid = (r - beta * r_sol).dropna().tail(n)
+    return beta, float(resid.std()) if len(resid) >= 20 else math.nan
+
+
+def beta_line(s: dict, path: np.ndarray) -> np.ndarray:
+    """len(path) x 7 log price quantiles: log close + beta x the SOL path + a normal band that
+    widens with the square root of the horizon."""
+    h = np.sqrt(np.arange(1, len(path) + 1))[:, None]
+    return math.log(s["close"]) + s["beta"] * np.asarray(path)[:, None] + h * s["resid_sd"] * Z7[None, :]
+
+
+def combine(chronos: np.ndarray, s: dict, path: np.ndarray) -> np.ndarray:
+    """Quantile average of Chronos-2 (log price, horizon x 7) and the beta line; Chronos-2 alone
+    when the residual volatility is unknown (under 20 sessions of returns)."""
+    chronos = np.sort(chronos, axis=1)
+    if not math.isfinite(s.get("resid_sd", math.nan)):
+        return chronos
+    return CHRONOS_WEIGHT * chronos + (1 - CHRONOS_WEIGHT) * beta_line(s, path)
 
 
 def scenarios(paths: pd.DataFrame) -> dict[str, np.ndarray]:
@@ -441,6 +492,7 @@ def run_dat_stage(
         pipe, model_ver = load_chronos()
     if use_onchain:
         model_ver = f"{model_ver}+onchain"
+    model_ver = f"{model_ver}+beta"  # averaged with the beta line
     run_id = uuid.uuid4()
     scen = scenarios(paths)
     conn.execute(
@@ -448,6 +500,9 @@ def run_dat_stage(
            VALUES (%s, %s, 'dat_scenarios', %s, %s, %s)""",
         (run_id, origin, model_ver, Jsonb({"model": CHRONOS_MODEL, "quantiles": QUANTILES, "horizon": HORIZON,
                                            "scenarios": list(scen), "tickers": sorted(state),
+                                           "combination": {"chronos2": CHRONOS_WEIGHT, "beta_line": 1 - CHRONOS_WEIGHT,
+                                                           "beta": {t: s["beta"] for t, s in state.items()},
+                                                           "resid_sd": {t: s["resid_sd"] for t, s in state.items()}},
                                            "onchain_covariates": use_onchain, "onchain_evidence": evidence}),
          _hash_frame(ctx.drop(columns=["timestamp"]))),
     )  # fmt: skip
@@ -458,7 +513,8 @@ def run_dat_stage(
         for ticker, g in pred.groupby("item_id"):
             s = state[ticker]
             g = g.sort_values("timestamp")
-            for h, (ts, logs) in enumerate(zip(g["timestamp"], g[qcols].to_numpy(), strict=True)):
+            logq = combine(g[qcols].to_numpy(), s, path)
+            for h, (ts, logs) in enumerate(zip(g["timestamp"], logq, strict=True)):
                 sol_h = s["sol"] * math.exp(path[h])
                 px = [math.exp(v) for v in logs]
                 if s["shares"] is not None:
