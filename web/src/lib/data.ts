@@ -13,6 +13,8 @@ export type Build = {
   finished_at: string;
   checks: { name: string; severity: string; ok: boolean; detail: unknown }[];
   freshness: Record<string, string | null>;
+  /** composite risk score adopted by validation; null = none passed, show components only */
+  risk_version: string | null;
 };
 
 export type CompanyRow = {
@@ -33,16 +35,30 @@ export type CompanyRow = {
   cost_cushion: number | null;
   unrealized_pct: number | null;
   beta_60: number | null;
+  beta_60_se: number | null;
+  beta_60_shrunk: number | null;
   downside_beta_60: number | null;
   sps_change_63: number | null;
   sol: number | null;
+  net_claims: number | null;
+  ltv: number | null;
+  cover_px: number | null;
+  cover_margin: number | null;
+  cover_px_liquid: number | null;
+  locked_share: number | null;
+  equity_elasticity: number | null;
+  holdings_source: string | null;
+  holdings_as_of: string | null;
+  cost_as_of: string | null;
+  bs_as_of: string | null;
+  shares_as_of: string | null;
   flags: Flags;
+  /** adopted composite score (ops.builds.risk_version), null when none passed validation */
   risk_score: number | null;
-  score_cushion: number | null;
-  score_leverage: number | null;
-  score_mnav: number | null;
+  score_solvency: number | null;
+  score_premium: number | null;
   score_dilution: number | null;
-  score_forecast: number | null;
+  score_sensitivity: number | null;
 };
 
 export type HolderRow = {
@@ -60,6 +76,7 @@ export type Overview = {
   sparklines: Record<string, [string, number | null][]>;
   holders: HolderRow[];
   holdersFetchedAt: string | null;
+  validation: ValidationRow[];
 };
 
 const COMPANY_COLUMNS = `
@@ -68,28 +85,65 @@ const COMPANY_COLUMNS = `
   f.market_cap::float8 AS market_cap, f.ev::float8 AS ev, f.mnav::float8 AS mnav,
   f.mnav_mcap::float8 AS mnav_mcap, f.avg_cost::float8 AS avg_cost, f.cost_source,
   f.cost_cushion::float8 AS cost_cushion, f.unrealized_pct::float8 AS unrealized_pct,
-  f.beta_60, f.downside_beta_60, f.sps_change_63,
-  f.sol_usclose::float8 AS sol, f.flags,
-  r.risk_score, r.score_cushion, r.score_leverage, r.score_mnav, r.score_dilution, r.score_forecast`;
+  f.beta_60, f.beta_60_se, f.beta_60_shrunk, f.downside_beta_60, f.sps_change_63,
+  f.sol_usclose::float8 AS sol, f.net_claims::float8 AS net_claims, f.ltv, f.cover_px::float8 AS cover_px,
+  f.cover_margin, f.cover_px_liquid::float8 AS cover_px_liquid, f.locked_share, f.equity_elasticity,
+  f.holdings_source, f.holdings_as_of::text AS holdings_as_of, f.cost_as_of::text AS cost_as_of,
+  f.bs_as_of::text AS bs_as_of, f.shares_as_of::text AS shares_as_of, f.flags,
+  ra.risk_score, r.score_solvency, r.score_premium, r.score_dilution, r.score_sensitivity`;
+
+// Components always come from weights v2a; the composite only from the version validation adopted.
+const COMPANY_FROM = `
+  FROM mart.features_daily f JOIN core.companies c USING (entity_id)
+  LEFT JOIN mart.risk_daily r
+    ON r.entity_id = f.entity_id AND r.session_date = f.session_date AND r.weights_version = 'v2a'
+  LEFT JOIN mart.risk_daily ra
+    ON ra.entity_id = f.entity_id AND ra.session_date = f.session_date
+   AND ra.weights_version = (SELECT risk_version FROM ops.builds WHERE status = 'published'
+                             ORDER BY finished_at DESC LIMIT 1)`;
 
 async function latestBuild(): Promise<Build | null> {
   const rows = await query<Build>(
-    `SELECT as_of_session::text AS as_of_session, finished_at::text AS finished_at, checks, freshness
+    `SELECT as_of_session::text AS as_of_session, finished_at::text AS finished_at, checks, freshness, risk_version
      FROM ops.builds WHERE status = 'published' ORDER BY finished_at DESC LIMIT 1`,
   );
   return rows[0] ?? null;
+}
+
+export type ValidationRow = {
+  measure: string;
+  kind: "score" | "component" | "baseline";
+  target: string;
+  n: number;
+  n_eff: number | null;
+  rho: number | null;
+  ci_lo: number | null;
+  ci_hi: number | null;
+  per_company: Record<string, number | null>;
+  loco: Record<string, number>;
+  passes: boolean;
+};
+
+async function validationRows(): Promise<ValidationRow[]> {
+  return query<ValidationRow>(
+    `SELECT measure, kind, target, n, n_eff, rho, ci_lo, ci_hi, per_company, loco, passes
+     FROM mart.score_validation ORDER BY kind DESC, measure, target`,
+  );
+}
+
+async function analysisStats(): Promise<Record<string, unknown>> {
+  const rows = await query<{ name: string; stats: unknown }>("SELECT name, stats FROM mart.analysis_stats");
+  return Object.fromEntries(rows.map((r) => [r.name, r.stats]));
 }
 
 export async function getOverview(): Promise<Overview | null> {
   "use cache";
   cacheLife("dashboard");
   if (!hasDatabase()) return null;
-  const [build, companies, spark, holders] = await Promise.all([
+  const [build, companies, spark, holders, validation] = await Promise.all([
     latestBuild(),
     query<CompanyRow>(
-      `SELECT ${COMPANY_COLUMNS}
-       FROM mart.features_daily f JOIN core.companies c USING (entity_id)
-       LEFT JOIN mart.risk_daily r USING (entity_id, session_date)
+      `SELECT ${COMPANY_COLUMNS} ${COMPANY_FROM}
        WHERE f.session_date = (SELECT max(session_date) FROM mart.features_daily)
        ORDER BY f.nav DESC NULLS LAST, c.ticker`,
     ),
@@ -110,6 +164,7 @@ export async function getOverview(): Promise<Overview | null> {
          AND fetched_at = (SELECT max(fetched_at) FROM core.treasury_company_snapshots WHERE coin_id = 'solana')
        ORDER BY total_holdings DESC`,
     ),
+    validationRows(),
   ]);
   return {
     build,
@@ -117,6 +172,7 @@ export async function getOverview(): Promise<Overview | null> {
     sparklines: Object.fromEntries(spark.map((s) => [s.ticker, s.points])),
     holders,
     holdersFetchedAt: holders[0]?.fetched_at ?? null,
+    validation,
   };
 }
 
@@ -139,8 +195,10 @@ export type SeriesPoint = {
   sol: number | null;
   avg_cost: number | null;
   beta_60: number | null;
-  downside_beta_60: number | null;
-  risk_score: number | null;
+  beta_lo: number | null;
+  beta_hi: number | null;
+  equity_elasticity: number | null;
+  cover_px: number | null;
 };
 
 export type Transaction = {
@@ -171,17 +229,28 @@ export type CompanyDetail = {
   latest: CompanyRow & {
     shares: number | null;
     shares_source: string | null;
-    shares_as_of: string | null;
     debt: number | null;
     preferred: number | null;
     cash: number | null;
-    bs_as_of: string | null;
-    holdings_as_of: string | null;
-    cost_as_of: string | null;
   };
   series: SeriesPoint[];
   transactions: Transaction[];
   build: Build | null;
+  validation: ValidationRow[];
+  filings: CryptoQuarter[];
+};
+
+export type CryptoQuarter = {
+  period_end: string;
+  filed_at: string;
+  source_url: string | null;
+  cost_per_sol: number | null;
+  cost_usable: boolean;
+  cost_source: string | null;
+  sol_units: number | null;
+  units_source: string;
+  cg_holdings: number | null;
+  locked_share: number | null;
 };
 
 export async function getCompany(ticker: string): Promise<CompanyDetail | null> {
@@ -195,13 +264,11 @@ export async function getCompany(ticker: string): Promise<CompanyDetail | null> 
     [ticker],
   );
   if (!info) return null;
-  const [latestRows, series, transactions, build] = await Promise.all([
+  const [latestRows, series, transactions, build, validation, filings] = await Promise.all([
     query<CompanyDetail["latest"]>(
-      `SELECT ${COMPANY_COLUMNS}, f.shares::float8 AS shares, f.shares_source, f.shares_as_of::text AS shares_as_of,
-              f.debt::float8 AS debt, f.preferred::float8 AS preferred, f.cash::float8 AS cash,
-              f.bs_as_of::text AS bs_as_of, f.holdings_as_of::text AS holdings_as_of, f.cost_as_of::text AS cost_as_of
-       FROM mart.features_daily f JOIN core.companies c USING (entity_id)
-       LEFT JOIN mart.risk_daily r USING (entity_id, session_date)
+      `SELECT ${COMPANY_COLUMNS}, f.shares::float8 AS shares, f.shares_source,
+              f.debt::float8 AS debt, f.preferred::float8 AS preferred, f.cash::float8 AS cash
+       ${COMPANY_FROM}
        WHERE c.ticker = $1 ORDER BY f.session_date DESC LIMIT 1`,
       [ticker],
     ),
@@ -211,10 +278,11 @@ export async function getCompany(ticker: string): Promise<CompanyDetail | null> 
               CASE WHEN f.market_cap IS NOT NULL THEN (f.nav / NULLIF(f.shares, 0))::float8 END AS nav_ps,
               CASE WHEN f.market_cap IS NOT NULL THEN (f.ev / NULLIF(f.shares, 0))::float8 END AS ev_ps,
               f.mnav::float8 AS mnav, f.mnav_mcap::float8 AS mnav_mcap, f.holdings::float8 AS holdings,
-              f.sol_usclose::float8 AS sol, f.avg_cost::float8 AS avg_cost, f.beta_60, f.downside_beta_60,
-              r.risk_score
+              f.sol_usclose::float8 AS sol, f.avg_cost::float8 AS avg_cost, f.beta_60,
+              f.beta_60 - 1.96 * f.beta_60_se AS beta_lo, f.beta_60 + 1.96 * f.beta_60_se AS beta_hi,
+              f.equity_elasticity,
+              CASE WHEN f.cover_px > 0 THEN f.cover_px::float8 END AS cover_px
        FROM mart.features_daily f JOIN core.companies c USING (entity_id)
-       LEFT JOIN mart.risk_daily r USING (entity_id, session_date)
        WHERE c.ticker = $1 ORDER BY f.session_date`,
       [ticker],
     ),
@@ -228,8 +296,18 @@ export async function getCompany(ticker: string): Promise<CompanyDetail | null> 
       [ticker],
     ),
     latestBuild(),
+    validationRows(),
+    query<CryptoQuarter>(
+      `SELECT period_end::text AS period_end, filed_at::text AS filed_at, source_url, cost_per_sol::float8 AS cost_per_sol,
+              cost_usable, cost_source, sol_units::float8 AS sol_units, units_source, cg_holdings::float8 AS cg_holdings,
+              locked_share
+       FROM mart.crypto_quarters WHERE ticker = $1 AND (cost_per_sol IS NOT NULL OR units_source = 'xbrl'
+                                                       OR locked_share IS NOT NULL)
+       ORDER BY period_end DESC`,
+      [ticker],
+    ),
   ]);
-  return { info, latest: latestRows[0], series, transactions, build };
+  return { info, latest: latestRows[0], series, transactions, build, validation, filings };
 }
 
 // ------------------------------------------------------------------ forecasts
@@ -301,6 +379,7 @@ export type StressCell = {
   scenario: string;
   close: number;
   sol_origin: number;
+  cover_px: number | null;
   sol_price: number;
   px_q10: number;
   px_q50: number;
@@ -326,7 +405,8 @@ export async function getStress(): Promise<Stress | null> {
   if (!head) return null;
   const [cells, method] = await Promise.all([
     query<StressCell>(
-      `SELECT d.ticker, d.scenario, f.close::float8 AS close, f.sol_usclose::float8 AS sol_origin, d.sol_price,
+      `SELECT d.ticker, d.scenario, f.close::float8 AS close, f.sol_usclose::float8 AS sol_origin,
+              CASE WHEN f.cover_px > 0 THEN f.cover_px::float8 END AS cover_px, d.sol_price,
               d.px_q10, d.px_q50, d.px_q90, f.mnav::float8 AS mnav_now, d.mnav_q50
        FROM ml.dat_forecasts d
        JOIN mart.features_daily f ON f.ticker = d.ticker AND f.session_date = d.origin
@@ -352,13 +432,15 @@ export type Methodology = {
   backtest: { created_at: string; config: Record<string, unknown>; rows: BacktestRow[] } | null;
   live: { n: number; wql: number | null; coverage_80: number | null; first_origin: string | null };
   forecastCount: number;
+  validation: ValidationRow[];
+  stats: Record<string, unknown>;
 };
 
 export async function getMethodology(): Promise<Methodology | null> {
   "use cache";
   cacheLife("dashboard");
   if (!hasDatabase()) return null;
-  const [build, sol, bt, live, fc] = await Promise.all([
+  const [build, sol, bt, live, fc, validation, stats] = await Promise.all([
     latestBuild(),
     query<{ origin: string; metrics: Record<string, unknown>; config: Record<string, unknown> }>(
       `SELECT origin::text AS origin, metrics, config FROM ml.model_runs WHERE stage = 'sol_quantiles'
@@ -373,6 +455,8 @@ export async function getMethodology(): Promise<Methodology | null> {
               min(origin)::text AS first_origin FROM ml.forecast_scores`,
     ),
     query<{ n: number }>(`SELECT count(DISTINCT origin)::int AS n FROM ml.dat_forecasts`),
+    validationRows(),
+    analysisStats(),
   ]);
   let backtest: Methodology["backtest"] = null;
   if (bt[0]) {
@@ -383,16 +467,70 @@ export async function getMethodology(): Promise<Methodology | null> {
     );
     backtest = { created_at: bt[0].created_at, config: bt[0].config, rows };
   }
-  return { build, solModel: sol[0] ?? null, backtest, live: live[0], forecastCount: fc[0]?.n ?? 0 };
+  return {
+    build,
+    solModel: sol[0] ?? null,
+    backtest,
+    live: live[0],
+    forecastCount: fc[0]?.n ?? 0,
+    validation,
+    stats,
+  };
 }
 
 // --------------------------------------------------------------------- onchain
+
+export type WeekendRow = {
+  last_session: string;
+  next_session: string | null;
+  next_open_utc: string | null;
+  beta: number;
+  sol_move: number;
+  dfdvx_move: number;
+  dfdvx_ts: string | null;
+  dfdvx_volume: number | null;
+  last_close: number;
+  pred_gap: number | null;
+  pred_lo: number | null;
+  pred_hi: number | null;
+  implied_open: number | null;
+  actual_gap: number | null;
+  open_to_close: number | null;
+  n_train: number;
+};
+
+export type WeekendStats = {
+  closures: number;
+  sign_hit?: number;
+  corr_dfdvx_gap?: number;
+  corr_dfdvx_open_to_close?: number;
+  median_volume_usd?: number;
+  full_sample?: {
+    coef: { intercept: number; beta_x_sol: number; dfdvx_beyond_sol: number };
+    ci95: { beta_x_sol: [number, number]; dfdvx_beyond_sol: [number, number] };
+    resid_sd: number;
+  };
+  out_of_sample?: { n: number; mae_model: number; mae_beta_x_sol: number; mae_zero: number; sign_hit: number; coverage_90: number };
+};
+
+export type LstYield = {
+  ticker: string;
+  lst_mint: string;
+  epochs: number;
+  days: number;
+  first_epoch: number;
+  last_epoch: number;
+  apy: number | null;
+};
 
 export type Onchain = {
   xstock: { daily: [string, number | null][]; equity: [string, number | null][]; hourly: [string, number | null][]; lastTs: string | null };
   lst: { symbol: string; mint: string; stake_pool: string; rate: number; epoch: number; observed_at: string; ticker: string }[];
   solMinute: [string, number | null][];
   solMinuteVolume: number;
+  weekend: WeekendRow[];
+  weekendStats: WeekendStats | null;
+  lstYield: LstYield[];
 };
 
 export async function getOnchain(): Promise<Onchain | null> {
@@ -402,7 +540,7 @@ export async function getOnchain(): Promise<Onchain | null> {
   const [cfg] = await query<{ pool: string | null; mint: string | null }>(
     `SELECT xstock_pool AS pool, xstock_mint AS mint FROM core.companies WHERE ticker = 'DFDV'`,
   );
-  const [daily, equity, hourly, lst, minute] = await Promise.all([
+  const [daily, equity, hourly, lst, minute, weekend, stats] = await Promise.all([
     query<{ t: string; c: number }>(
       `SELECT (ts AT TIME ZONE 'UTC')::date::text AS t, c::float8 AS c FROM core.onchain_ohlcv
        WHERE pool_address = $1 AND token_mint = $2 AND timeframe = 'day' ORDER BY ts`,
@@ -432,6 +570,15 @@ export async function getOnchain(): Promise<Onchain | null> {
                    AND pool_address = 'Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE') - interval '24 hours'
        ORDER BY ts`,
     ),
+    query<WeekendRow>(
+      `SELECT w.last_session::text AS last_session, w.next_session::text AS next_session,
+              s.open_utc::text AS next_open_utc, w.beta, w.sol_move, w.dfdvx_move, w.dfdvx_ts::text AS dfdvx_ts,
+              w.dfdvx_volume::float8 AS dfdvx_volume, w.last_close::float8 AS last_close, w.pred_gap, w.pred_lo,
+              w.pred_hi, w.implied_open::float8 AS implied_open, w.actual_gap, w.open_to_close, w.n_train
+       FROM mart.weekend_signal w LEFT JOIN mart.sessions s ON s.session_date = w.next_session
+       ORDER BY w.last_session DESC`,
+    ),
+    analysisStats(),
   ]);
   return {
     xstock: {
@@ -443,5 +590,8 @@ export async function getOnchain(): Promise<Onchain | null> {
     lst,
     solMinute: minute.map((r) => [r.t, r.c]),
     solMinuteVolume: minute.reduce((s, r) => s + (r.v ?? 0), 0),
+    weekend,
+    weekendStats: (stats.weekend_signal as WeekendStats | undefined) ?? null,
+    lstYield: (stats.lst_yield as LstYield[] | undefined) ?? [],
   };
 }

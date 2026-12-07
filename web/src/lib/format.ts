@@ -55,3 +55,23 @@ export function costPosition(cushion: number | null | undefined, unrealized: num
     hint: `SOL must rise ${((1 / (1 + unrealized) - 1) * 100).toFixed(0)}% to reach the average cost`,
   };
 }
+
+/** Days between an as-of date and the session (both YYYY-MM-DD). */
+export function ageDays(asOf: string | null | undefined, session: string | null | undefined): number | null {
+  if (!asOf || !session) return null;
+  return Math.round((Date.parse(session) - Date.parse(asOf)) / 86_400_000);
+}
+
+/** Correlation with its 95% interval, e.g. "−0.39 [−0.54, −0.22]". */
+export function rhoText(rho: number | null | undefined, lo?: number | null, hi?: number | null): string {
+  if (rho == null || !Number.isFinite(rho)) return DASH;
+  const f = (v: number) => v.toFixed(2).replace("-", "−");
+  return lo != null && hi != null ? `${f(rho)} [${f(lo)}, ${f(hi)}]` : f(rho);
+}
+
+export const COST_SOURCE: Record<string, string> = {
+  manual: "entered from a filing",
+  sec_filing: "10-Q/10-K cost basis",
+  coingecko_entity: "CoinGecko entity figure",
+  transactions: "weighted average of disclosed purchases",
+};

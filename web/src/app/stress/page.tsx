@@ -57,14 +57,21 @@ export default async function StressPage() {
                       </Link>
                       <div className="text-xs text-muted">
                         ${base?.close.toFixed(2)} · mNAV {base?.mnav_now?.toFixed(2) ?? "–"}
+                        {base?.cover_px != null && <> · cover ${base.cover_px.toFixed(0)}</>}
                       </div>
                     </td>
                     {COLUMNS.map((s) => {
                       const c = cell(t, s);
                       if (!c) return <td key={s} />;
                       const ch = c.px_q50 / c.close - 1;
+                      const underwater = c.cover_px != null && c.sol_price < c.cover_px;
                       return (
-                        <td key={s} className="px-2 py-2 text-right" style={{ background: heat(ch) }}>
+                        <td
+                          key={s}
+                          className={`px-2 py-2 text-right ${underwater ? "outline-2 -outline-offset-2 outline-high" : ""}`}
+                          style={{ background: heat(ch) }}
+                          title={underwater ? `SOL at $${c.sol_price.toFixed(0)} is below the $${c.cover_px?.toFixed(0)} cover price: the SOL held is worth less than net debt` : undefined}
+                        >
                           <div className="font-medium">{`${ch >= 0 ? "+" : "−"}${Math.abs(ch * 100).toFixed(0)}%`}</div>
                           <div className="text-xs text-muted">{c.mnav_q50 != null ? `mNAV ${c.mnav_q50.toFixed(2)}` : "–"}</div>
                         </td>
@@ -87,6 +94,10 @@ export default async function StressPage() {
           <li>
             These are conditional forecasts. The SOL model ({data.solMethod === "random_walk" ? "a random walk, because LightGBM did not beat it in cross-validation" : data.solMethod})
             does not predict SOL&apos;s direction, so the dashboard shows a grid of SOL paths instead of a single forecast.
+          </li>
+          <li>
+            A red outline marks paths that end with SOL below the company&apos;s cover price, where the SOL held would be worth less
+            than its debt and preferred stock net of cash. The forecast model does not know about this threshold.
           </li>
           <li>Not financial advice. Backtest accuracy for each variant is on the Methodology page.</li>
         </ul>

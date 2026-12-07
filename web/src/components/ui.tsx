@@ -63,13 +63,21 @@ export function Sparkline({ points, width = 120, height = 32 }: { points: [strin
   );
 }
 
-export function ComponentBars({ parts }: { parts: { label: string; score: number | null | undefined; weight: number }[] }) {
+export function ComponentBars({
+  parts,
+}: {
+  parts: { label: string; score: number | null | undefined; weight?: number; note?: ReactNode }[];
+}) {
+  const withNotes = parts.some((p) => p.note != null);
   return (
     <div className="space-y-1.5">
       {parts.map((p) => (
-        <div key={p.label} className="grid grid-cols-[9rem_1fr_2.5rem] items-center gap-2 text-xs">
+        <div
+          key={p.label}
+          className={`grid items-center gap-2 text-xs ${withNotes ? "grid-cols-[9rem_1fr_2.5rem_8.5rem]" : "grid-cols-[9rem_1fr_2.5rem]"}`}
+        >
           <span className="text-muted">
-            {p.label} <span className="opacity-70">({p.weight}%)</span>
+            {p.label} {p.weight != null && <span className="opacity-70">({p.weight}%)</span>}
           </span>
           <span className="h-1.5 rounded bg-border">
             {p.score != null && (
@@ -80,6 +88,7 @@ export function ComponentBars({ parts }: { parts: { label: string; score: number
             )}
           </span>
           <span className="text-right font-medium">{p.score == null ? "–" : Math.round(p.score)}</span>
+          {withNotes && <span className="text-muted">{p.note}</span>}
         </div>
       ))}
     </div>

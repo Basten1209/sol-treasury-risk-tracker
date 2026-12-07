@@ -2,12 +2,20 @@ import { NoData } from "@/components/no-data";
 import { TimeChart } from "@/components/time-chart";
 import { Card, Stat } from "@/components/ui";
 import { getOnchain } from "@/lib/data";
-import { usdCompact } from "@/lib/format";
+import { pct, usd, usdCompact } from "@/lib/format";
+
+const lg = (v: number | null | undefined, digits = 1) => (v == null ? "–" : pct(Math.exp(v) - 1, digits));
 
 export default async function OnchainPage() {
   const data = await getOnchain();
   if (!data) return <NoData />;
-  const { xstock, lst, solMinute, solMinuteVolume } = data;
+  const { xstock, lst, solMinute, solMinuteVolume, weekend, weekendStats: ws, lstYield } = data;
+  // a closure without an opening gap yet: computed at the last pipeline build while the market was closed
+  const live = weekend.find((w) => w.actual_gap == null);
+  const done = weekend.filter((w) => w.actual_gap != null);
+  const ci = ws?.full_sample?.ci95.dfdvx_beyond_sol;
+  const addsInfo = ci != null && (ci[0] > 0 || ci[1] < 0);
+  const yieldOf = (ticker: string) => lstYield.find((y) => y.ticker === ticker);
   const lastX = xstock.hourly.at(-1)?.[1] ?? null;
   const lastEq = xstock.equity.at(-1);
   const gap = lastX != null && lastEq?.[1] ? lastX / lastEq[1] - 1 : null;
@@ -54,6 +62,7 @@ export default async function OnchainPage() {
                 <th className="font-medium">Company</th>
                 <th className="text-right font-medium">SOL per token</th>
                 <th className="text-right font-medium">Epoch</th>
+                <th className="text-right font-medium">Staking yield</th>
               </tr>
             </thead>
             <tbody>
@@ -67,16 +76,108 @@ export default async function OnchainPage() {
                   <td>{l.ticker}</td>
                   <td className="text-right font-medium">{l.rate.toFixed(6)}</td>
                   <td className="text-right text-muted">{l.epoch}</td>
+                  <td className="text-right" title="annualized change of the exchange rate since the first observation">
+                    {(() => {
+                      const y = yieldOf(l.ticker);
+                      if (y?.apy != null) return `${pct(y.apy, 1, false)} / yr`;
+                      return <span className="text-xs text-muted">{y ? `${y.epochs} epoch so far` : "–"}</span>;
+                    })()}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
           <p className="mt-3 text-xs text-muted">
-            The rate rises as staking rewards accrue; its growth is the treasury&apos;s staking yield. CoinGecko&apos;s aggregated
+            The rate rises as staking rewards accrue; its growth is the treasury&apos;s staking yield, shown once two epochs (about
+            four days) have been observed. CoinGecko&apos;s aggregated
             dfdvSOL price has not updated since 2026-10-19 and DEX trading is too thin, so prices are not used for this.
           </p>
         </Card>
       </div>
+
+      <Card
+        title="Weekend signal: does DFDVx anticipate the Monday open?"
+        subtitle="For each market closure of three days or more: DFDVx's move on Solana from the Friday close to the last hour before the open, against DFDV's opening gap on Nasdaq. Predictions are out of sample: each is fitted on earlier closures only."
+      >
+        {live && (
+          <div className="mb-4 rounded-lg border border-accent/40 bg-accent/5 p-3 text-sm">
+            <div className="font-medium">
+              Closure after the {live.last_session} close · next session {live.next_session}
+              {live.dfdvx_ts && <span className="font-normal text-muted"> · DFDVx as of {live.dfdvx_ts.slice(0, 16)} UTC</span>}
+            </div>
+            <div className="mt-1 text-muted">
+              DFDVx {lg(live.dfdvx_move)} and SOL {lg(live.sol_move)} since the close (β60 {live.beta.toFixed(2)}).{" "}
+              {live.implied_open != null ? (
+                <>
+                  Model-implied open <strong className="text-foreground">{usd(live.implied_open)}</strong> vs the {usd(live.last_close)} close (
+                  {lg(live.pred_gap)}, 90% range {lg(live.pred_lo)} to {lg(live.pred_hi)}).
+                </>
+              ) : (
+                "Not enough earlier closures to fit the model yet."
+              )}
+            </div>
+          </div>
+        )}
+        {ws && ws.closures > 0 && (
+          <div className="grid gap-4 lg:grid-cols-[1fr_1.4fr]">
+            <div className="space-y-2 text-sm">
+              <p>
+                Over {ws.closures} closures the DFDVx move and the opening gap correlate at{" "}
+                <strong>{ws.corr_dfdvx_gap?.toFixed(2) ?? "–"}</strong> and share a sign {pct(ws.sign_hit ?? null, 0, false)} of the time.
+                But regressing the gap on SOL&apos;s move times β and on DFDVx&apos;s move beyond that, the DFDVx term is{" "}
+                <strong>{ws.full_sample?.coef.dfdvx_beyond_sol.toFixed(2) ?? "–"}</strong>
+                {ci && (
+                  <>
+                    {" "}
+                    (95% interval {ci[0].toFixed(2)} to {ci[1].toFixed(2)})
+                  </>
+                )}
+                .{" "}
+                {addsInfo
+                  ? "DFDVx adds information beyond SOL."
+                  : "At this sample size DFDVx adds nothing measurable beyond SOL: its weekend price helps mainly because it tracks SOL."}
+              </p>
+              {ws.out_of_sample && (
+                <p className="text-muted">
+                  Out of sample ({ws.out_of_sample.n} closures), the mean absolute error of the gap is{" "}
+                  {pct(ws.out_of_sample.mae_model, 1, false)} for the model, {pct(ws.out_of_sample.mae_beta_x_sol, 1, false)} for β × SOL
+                  alone and {pct(ws.out_of_sample.mae_zero, 1, false)} for no change; {pct(ws.out_of_sample.coverage_90, 0, false)} of
+                  gaps fell inside the 90% range.
+                </p>
+              )}
+              <p className="text-xs text-muted">
+                Thin market: the median DFDVx volume over a closure is {usdCompact(ws.median_volume_usd ?? null)}.
+              </p>
+            </div>
+            <div className="-mx-4 overflow-x-auto sm:mx-0">
+              <table className="w-full min-w-[30rem] text-sm">
+                <thead>
+                  <tr className="border-b border-border text-left text-xs text-muted">
+                    <th className="py-2 pl-4 pr-2 font-medium sm:pl-0">Closure</th>
+                    <th className="px-2 text-right font-medium">DFDVx</th>
+                    <th className="px-2 text-right font-medium">β × SOL</th>
+                    <th className="px-2 text-right font-medium">Predicted gap</th>
+                    <th className="px-2 pr-4 text-right font-medium sm:pr-0">Actual gap</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {done.slice(0, 8).map((w) => (
+                    <tr key={w.last_session} className="border-b border-border/60 whitespace-nowrap last:border-0">
+                      <td className="py-1.5 pl-4 pr-2 sm:pl-0">
+                        {w.last_session.slice(5)} → {w.next_session?.slice(5)}
+                      </td>
+                      <td className="px-2 text-right">{lg(w.dfdvx_move)}</td>
+                      <td className="px-2 text-right text-muted">{lg(w.beta * w.sol_move)}</td>
+                      <td className="px-2 text-right">{w.pred_gap == null ? <span className="text-xs text-muted">training</span> : lg(w.pred_gap)}</td>
+                      <td className="px-2 pr-4 text-right font-medium sm:pr-0">{lg(w.actual_gap)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </Card>
     </div>
   );
 }

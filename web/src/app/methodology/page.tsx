@@ -1,6 +1,14 @@
+import Link from "next/link";
 import { NoData } from "@/components/no-data";
 import { Card } from "@/components/ui";
-import { getMethodology } from "@/lib/data";
+import { getMethodology, type ValidationRow } from "@/lib/data";
+import { rhoText, usd } from "@/lib/format";
+
+type BetaStats = { horizon: number; mae: Record<string, number>; per_company: Record<string, Record<string, number>> };
+type CostCheck = { ticker: string; period_end: string; filing_cost_per_sol: number; usable: boolean; source: string; tx_cost_per_sol: number | null; tx_coverage: number | null; diff: number | null };
+type Adoption = { adopted: string | null; rule: string };
+
+const KIND_LABEL = { score: "Composite scores", baseline: "Single measures", component: "Components" } as const;
 
 const VARIANT_LABEL: Record<string, string> = {
   random_walk: "1. Random walk (last price, historical volatility)",
@@ -16,7 +24,48 @@ const METRICS: [string, string, string][] = [
   ["SOL vs cost", "SOL ÷ average cost − 1", "Average cost is the weighted price of purchases with a disclosed price; below 50% coverage it is not estimated."],
   ["β60 / downside β", "slope of daily stock returns on SOL returns, 60 sessions", "SOL is taken at each US close, so returns cover the same hours. Downside β uses only days SOL fell."],
   ["SOL per share 3m", "change in holdings ÷ shares over 63 sessions", "Negative when issuance outpaces SOL purchases (dilution)."],
+  ["Cover price", "(debt + preferred − cash) ÷ SOL held", "The SOL price at which the SOL held equals net debt. With locked SOL excluded it is higher (UPXI)."],
+  ["Net debt / SOL", "(debt + preferred − cash) ÷ (SOL held × SOL)", "Above 1, selling all the SOL would not repay net debt."],
+  ["EV ÷ market cap", "EV ÷ market cap", "The β the balance sheet implies if mNAV (EV) stayed constant. Far above the measured β means the market is not pricing the full leverage."],
+  ["β interval, shrunk β", "β ± 1.96 × OLS s.e.; (0.25 β + s.e.²) ÷ (0.25 + s.e.²)", "The shrunk β pulls a noisy estimate toward 1 (normal prior, sd 0.5)."],
+  ["Holdings, cost from filings", "SEC XBRL CryptoAsset* facts, 10-Q text", "Used when the filing is newer than CoinGecko's balance (UPXI, HSDT) or reports the cost of a counted number of SOL."],
 ];
+
+function ValidationTable({ rows }: { rows: ValidationRow[] }) {
+  const measures = [...new Set(rows.map((r) => r.measure))];
+  const get = (m: string, t: string) => rows.find((r) => r.measure === m && r.target === t);
+  return (
+    <table className="w-full min-w-[46rem] text-sm">
+      <thead>
+        <tr className="border-b border-border text-xs text-muted">
+          <th className="py-2 pl-4 pr-2 text-left font-medium sm:pl-0">Measure</th>
+          <th className="px-2 text-right font-medium">vs max drawdown, 20 sessions</th>
+          <th className="px-2 text-right font-medium">companies with ρ &lt; 0</th>
+          <th className="px-2 text-right font-medium">vs max drawdown, 60 sessions</th>
+          <th className="px-2 pr-4 text-right font-medium sm:pr-0">Passes</th>
+        </tr>
+      </thead>
+      <tbody>
+        {measures.map((m) => {
+          const a = get(m, "maxdd_20");
+          const b = get(m, "maxdd_60");
+          const signs = Object.values(a?.per_company ?? {}).filter((v): v is number => v != null);
+          return (
+            <tr key={m} className={`border-b border-border/60 last:border-0 ${a?.passes ? "font-medium" : ""}`}>
+              <td className="py-1.5 pl-4 pr-2 sm:pl-0">{m}</td>
+              <td className="px-2 text-right">{rhoText(a?.rho, a?.ci_lo, a?.ci_hi)}</td>
+              <td className="px-2 text-right text-muted" title={JSON.stringify(a?.per_company ?? {})}>
+                {signs.length ? `${signs.filter((v) => v < 0).length} / ${signs.length}` : "–"}
+              </td>
+              <td className="px-2 text-right text-muted">{rhoText(b?.rho, b?.ci_lo, b?.ci_hi)}</td>
+              <td className={`px-2 pr-4 text-right sm:pr-0 ${a?.passes ? "text-low" : "text-muted"}`}>{a?.passes ? "yes" : "no"}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
 
 function pct(v: unknown) {
   return typeof v === "number" ? `${(v * 100).toFixed(0)}%` : "–";
@@ -25,7 +74,11 @@ function pct(v: unknown) {
 export default async function MethodologyPage() {
   const data = await getMethodology();
   if (!data) return <NoData />;
-  const { build, solModel, backtest, live } = data;
+  const { build, solModel, backtest, live, validation, stats } = data;
+  const adoption = stats.risk_adoption as Adoption | undefined;
+  const betas = stats.beta_estimators as BetaStats | undefined;
+  const costs = ((stats.cost_check as CostCheck[] | undefined) ?? []).filter((c) => c.usable);
+  const nEff = validation.find((r) => r.measure === "mNAV (EV)" && r.target === "maxdd_20")?.n_eff;
   const m = (solModel?.metrics ?? {}) as Record<string, number | Record<string, boolean>>;
   const horizons = [...new Set(backtest?.rows.map((r) => r.horizon) ?? [])];
   const row = (v: string, h: number) => backtest?.rows.find((r) => r.variant === v && r.horizon === h);
@@ -59,15 +112,125 @@ export default async function MethodologyPage() {
         </div>
       </Card>
 
-      <Card title="Risk score (weights v1)" subtitle="Fixed bands, not cross-sectional ranks; a heuristic, not a probability. Components that are unavailable drop out and the rest are reweighted.">
-        <ul className="grid gap-1 text-sm sm:grid-cols-2">
-          <li>SOL vs cost (30%): +50% cushion → 0, 75% under cost → 100</li>
-          <li>Leverage (25%): max(β60, downside β) 1 → 0, 3 → 100</li>
-          <li>mNAV gap (15%): |ln mNAV| 0 → 0, 3× premium or ⅓ discount → 100</li>
-          <li>SOL per share 3m (15%): +10% → 0, −20% → 100</li>
-          <li>Forecast downside (15%): median 20-session price if SOL follows its 10th-percentile path, −10% → 0, −40% → 100</li>
-        </ul>
-      </Card>
+      <section id="validation" className="scroll-mt-6">
+        <Card
+          title="Do the risk scores work?"
+          subtitle={`Spearman correlation of each measure with the stock's maximum drawdown over the next 20 and 60 sessions, pooled over the core companies, with a moving-block bootstrap 95% interval (blocks of 20 sessions). A useful risk measure correlates negatively. Windows overlap and the four companies share one SOL cycle, so the effective sample is about ${nEff ? Math.round(nEff) : "?"} independent windows, not the row count.`}
+        >
+          <p className="mb-3 text-sm">
+            Rule, fixed before testing: {adoption?.rule ?? "–"}.{" "}
+            {adoption?.adopted ? (
+              <strong>Adopted: {adoption.adopted}.</strong>
+            ) : (
+              <strong>
+                No composite score passed, so the dashboard shows no composite. mNAV alone passed: a high premium preceded larger
+                drawdowns at every core company.
+              </strong>
+            )}{" "}
+            Being under water on cost and having debt (solvency) moved the other way in this sample: drawdowns were smaller after SOL
+            had already fallen. Neither is evidence that debt is safe; the sample contains no default, so the cover price is shown as a
+            structural measure, not a validated signal.
+          </p>
+          {(["score", "baseline", "component"] as const).map((k) => (
+            <div key={k} className="mt-4">
+              <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted">{KIND_LABEL[k]}</h3>
+              <div className="-mx-4 overflow-x-auto sm:mx-0">
+                <ValidationTable rows={validation.filter((r) => r.kind === k)} />
+              </div>
+            </div>
+          ))}
+          <ul className="mt-4 grid gap-1 text-xs text-muted sm:grid-cols-2">
+            <li>v1: SOL vs cost 30, β 25, |ln mNAV| 15, SOL per share 15, forecast downside 15</li>
+            <li>v2a: solvency 35 (cover price distance), premium 30 (ln mNAV above 1), SOL per share 20, shrunk β 15</li>
+            <li>v2b: v2a plus SOL vs cost 20, counted only when the company has net debt</li>
+            <li>Solvency band: net cash 0; SOL 50% above the cover price 0; at it 70; 50% below it 100</li>
+          </ul>
+        </Card>
+      </section>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        {betas && (
+          <Card
+            title="Which β to trust"
+            subtitle={`Mean absolute error against the β realized over the next ${betas.horizon} sessions (overlapping windows).`}
+          >
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-border text-xs text-muted">
+                  <th className="py-2 text-left font-medium">Estimator</th>
+                  <th className="text-right font-medium">All</th>
+                  {Object.keys(betas.per_company).map((t) => (
+                    <th key={t} className="text-right font-medium">
+                      {t}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {(
+                  [
+                    ["beta_60", "β60 as measured"],
+                    ["beta_60_shrunk", "β60 shrunk toward 1"],
+                    ["one", "β = 1"],
+                  ] as const
+                ).map(([k, label]) => (
+                  <tr key={k} className="border-b border-border/60 last:border-0">
+                    <td className="py-1.5">{label}</td>
+                    <td className="text-right font-medium">{betas.mae[k]?.toFixed(3) ?? "–"}</td>
+                    {Object.values(betas.per_company).map((pc, i) => (
+                      <td key={i} className="text-right text-muted">
+                        {pc[k]?.toFixed(3) ?? "–"}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="mt-2 text-xs text-muted">
+              A constant β of 1 predicts next quarter&apos;s β better than the measured one: day-to-day β is mostly noise. The company
+              pages show β with its interval for that reason, and the shrunk β is what the score uses.
+            </p>
+          </Card>
+        )}
+        {costs.length > 0 && (
+          <Card title="Cost basis from filings" subtitle="Quarter ends where a filing reports the cost of a counted number of SOL, against the weighted average of priced purchases up to that date.">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-border text-xs text-muted">
+                  <th className="py-2 text-left font-medium">Company</th>
+                  <th className="text-left font-medium">Quarter end</th>
+                  <th className="text-right font-medium">Filing</th>
+                  <th className="text-right font-medium">Purchases</th>
+                  <th className="text-right font-medium">Priced share</th>
+                </tr>
+              </thead>
+              <tbody>
+                {costs.map((c) => (
+                  <tr key={`${c.ticker}-${c.period_end}`} className="border-b border-border/60 last:border-0">
+                    <td className="py-1.5">{c.ticker}</td>
+                    <td>{c.period_end}</td>
+                    <td className="text-right">
+                      {usd(c.filing_cost_per_sol, 2)}
+                      {c.source === "manual" && <span className="ml-1 text-xs text-muted">text</span>}
+                    </td>
+                    <td className="text-right text-muted">{c.tx_cost_per_sol == null ? "–" : usd(c.tx_cost_per_sol, 2)}</td>
+                    <td className="text-right text-muted">{c.tx_coverage == null ? "–" : `${Math.round(c.tx_coverage * 100)}%`}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="mt-2 text-xs text-muted">
+              FWDI and DFDV do not count their SOL in every filing, and their reported fair value has covered as little as 40–60% of
+              the SOL CoinGecko counts (the rest is likely held as LSTs), so their cost stays transaction-based. The weekend DFDVx test
+              is on the{" "}
+              <Link href="/onchain" className="underline">
+                Onchain
+              </Link>{" "}
+              page.
+            </p>
+          </Card>
+        )}
+      </div>
 
       {backtest && (
         <Card
