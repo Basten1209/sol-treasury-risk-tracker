@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:17.12-alpine
+        image: postgres:18.3-alpine  # same major version as production (Neon)
         env:
           POSTGRES_DB: datrisk
           POSTGRES_USER: pipeline_rw

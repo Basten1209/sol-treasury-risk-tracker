@@ -95,15 +95,15 @@ jobs:
         run: uv run datrisk report | tee -a "$GITHUB_STEP_SUMMARY"
 
   backup:
-    if: github.event.schedule == '0 3 * * 0'
+    if: github.event.schedule == '0 3 * * 0' || inputs.job == 'weekly'
     needs: run
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: pg_dump
+      - name: pg_dump  # client major version must match the server (Neon runs PostgreSQL 18)
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-        run: docker run --rm -e DATABASE_URL postgres:17.12-alpine sh -c 'pg_dump "$DATABASE_URL" -Fc' > datrisk.dump
+        run: docker run --rm -e DATABASE_URL postgres:18.3-alpine sh -c 'pg_dump "$DATABASE_URL" -Fc' > datrisk.dump
       - uses: actions/upload-artifact@v4
         with:
           name: datrisk-${{ github.run_id }}
