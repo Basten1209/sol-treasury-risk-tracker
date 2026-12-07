@@ -315,6 +315,8 @@ LEFT JOIN LATERAL (
 
 화면에는 종합 점수와 **구성요소를 항상 함께** 표시하고, 보정된 확률이 아닌 휴리스틱이라고 명시한다.
 
+> 2026-12-07 갱신: v1 점수는 이후 20거래일 최대 낙폭과 반대로 움직였다(ρ +0.25). v2 변형과 검증 규칙, 결과는 [`analysis-plan.md`](analysis-plan.md) §0.1과 C에 있다. 현재 대시보드는 검증을 통과한 종합 점수가 없어 종합 점수를 표시하지 않는다.
+
 ---
 
 ## 8. 예측 파이프라인
@@ -497,7 +499,7 @@ Analyst 접근은 2026-12-31에 끝난다. Demo로 내려가면 `holding_chart`�
 | **12/14 (월)** | 온체인 패널과 예측·스트레스 UI 검증, README(설정, `.env.example`, How CoinGecko/Solana is used, 스크린샷), 3분 데모 영상. 월요일 장마감 run 검증 | 온체인 데이터 시연, 새 클론에서 실행 성공, 영상 준비 |
 | **12/15 (화)** | 버퍼, **12:00 UTC까지 제출**(마감 23:59 UTC) | 제출 완료 |
 
-**진행 상황(2026-12-07)**: 12/7–12/13 항목을 로컬에서 끝까지 구현했다. 수집과 ETL, as-of 규칙, SQL 지표와 리스크(`datrisk build`), LightGBM SOL 분위 모델과 Chronos-2 시나리오 예측(`datrisk forecast`, 단계별 별도 프로세스), 백테스트(`datrisk backtest`: 20거래일 WQL oracle 0.0366, 랜덤워크 0.0627, SOL 보합 가정 0.0824), 대시보드 전 화면(Overview, Company, Stress test, Onchain, Methodology)과 GitHub Actions 워크플로를 만들었다. LightGBM은 교차검증에서 세 분위 모두 랜덤워크에 져서 SOL 경로는 랜덤워크로 생성된다(대시보드에 공개). 같은 날 운영 배포도 마쳤다: Neon 초기화, GitHub 비밀값 3개와 푸시로 Actions 예약 가동, Vercel 배포(https://sol-treasury-risk-tracker.vercel.app, 루트 `web`, 리전 iad1). runner 수동 실행으로 확인한 것: daily-close(요청 51건, yfinance·CoinGecko·Solana RPC 정상), weekly(SEC 14건 실패 0건, runner CPU에서 Chronos-2 백테스트가 로컬과 같은 수치, HF 모델 캐시 448MB 저장, `pg_dump` 백업 5.2MB). runner에서 새 원점의 예측이 처음 생성되는 것은 12/7 22:30 UTC daily-close다. 남은 일은 3분 데모 영상과 제출이다. 게시 지표의 진단과 분석 고도화 계획(리스크 점수 v2, 재무 레버리지, XBRL 원가, 주말 신호)은 [`analysis-plan.md`](analysis-plan.md)에 있다.
+**진행 상황(2026-12-07)**: 12/7–12/13 항목을 로컬에서 끝까지 구현했다. 수집과 ETL, as-of 규칙, SQL 지표와 리스크(`datrisk build`), LightGBM SOL 분위 모델과 Chronos-2 시나리오 예측(`datrisk forecast`, 단계별 별도 프로세스), 백테스트(`datrisk backtest`: 20거래일 WQL oracle 0.0366, 랜덤워크 0.0627, SOL 보합 가정 0.0824), 대시보드 전 화면(Overview, Company, Stress test, Onchain, Methodology)과 GitHub Actions 워크플로를 만들었다. LightGBM은 교차검증에서 세 분위 모두 랜덤워크에 져서 SOL 경로는 랜덤워크로 생성된다(대시보드에 공개). 같은 날 운영 배포도 마쳤다: Neon 초기화, GitHub 비밀값 3개와 푸시로 Actions 예약 가동, Vercel 배포(https://sol-treasury-risk-tracker.vercel.app, 루트 `web`, 리전 iad1). runner 수동 실행으로 확인한 것: daily-close(요청 51건, yfinance·CoinGecko·Solana RPC 정상), weekly(SEC 14건 실패 0건, runner CPU에서 Chronos-2 백테스트가 로컬과 같은 수치, HF 모델 캐시 448MB 저장, `pg_dump` 백업 5.2MB). runner에서 새 원점의 예측이 처음 생성되는 것은 12/7 22:30 UTC daily-close다. 남은 일은 3분 데모 영상과 제출이다. 게시 지표의 진단과 분석 고도화 계획(리스크 점수 v2, 재무 레버리지, XBRL 원가, 주말 신호)은 [`analysis-plan.md`](analysis-plan.md)에 있다. 같은 날 그 계획의 해커톤 전 항목(A·B·C·F·G·K)을 구현해 운영에 반영했다(결과는 그 문서 §0.1).
 
 **범위 축소 순서**: P2(RPC 보유량 교차 검증, 홀더 차트, fine-tuning, LLM 노트)부터 제외한다. 다음은 P1(스트레스 그리드 7 → 3개, 백테스트 원점 26 → 12, 전체 엔티티 확장은 해커톤 이후)이다. **해커톤 P0(수집, 원본·정규화 데이터 적재, 지표·리스크, 기본 시나리오 예측, 온체인 패널 1개 이상, Actions 자동 갱신, README·영상)은 유지한다.**
 

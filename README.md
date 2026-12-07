@@ -4,18 +4,19 @@ A dashboard that tracks the risk of public companies holding SOL (digital asset 
 For each company it builds daily time series of:
 
 - **mNAV**: enterprise value (market cap + debt + preferred − cash) relative to the value of its SOL holdings, next to the market-cap version.
-- **SOL vs cost**: how far SOL can fall before the holdings are worth less than they cost, or how far under water they already are.
-- **Realized leverage**: rolling and downside β of the stock against SOL, measured at the US close.
+- **Cover price**: the SOL price at which the SOL held is worth exactly the company's net debt, with and without locked SOL. Below it, selling every SOL would not repay what the company owes (UPXI today).
+- **SOL vs cost**: how far SOL is above or below the average purchase price, from disclosed purchases or the cost basis in 10-Q/10-K filings.
+- **Sensitivity**: rolling β of the stock against SOL at the US close, with its 95% interval, next to the β the balance sheet implies (EV ÷ market cap).
 - **Dilution vs. accumulation**: SOL per share over time.
 
-It also shows how each company's share price and mNAV may move under SOL price scenarios (Chronos-2, conditioned on ten SOL paths), and publishes the backtest that says how far to trust that.
+It also shows how each company's share price and mNAV may move under SOL price scenarios (Chronos-2, conditioned on ten SOL paths), whether the DFDVx price on Solana anticipates DFDV's Monday open, and publishes the tests that say how far to trust each of these.
 
 > **Live: https://sol-treasury-risk-tracker.vercel.app** · Status (2026-12-07): running in production. GitHub Actions ingests on a schedule into Neon PostgreSQL (hourly DEX candles, crypto twice a day, the full close-of-day build with forecasts on weekdays, SEC filings, backtest and a backup on Sundays), and the dashboard on Vercel reads it with a read-only role. Setup is in [`deploy/README.md`](deploy/README.md).
 > The implementation plan (in Korean) is at [`docs/implementation-plan.md`](docs/implementation-plan.md); measured API formats are in [`docs/coingecko-api-catalog.md`](docs/coingecko-api-catalog.md).
 
-| Overview | Company: SOL scenarios |
+| Overview | Company: cover price and filings |
 |---|---|
-| ![Overview risk table](docs/screenshots/overview.png) | ![Company page scenario explorer](docs/screenshots/company.png) |
+| ![Overview risk table](docs/screenshots/overview.png) | ![UPXI company page with its SOL cover price](docs/screenshots/company.png) |
 | **Stress test** | **Onchain (Solana)** |
 | ![Stress test matrix](docs/screenshots/stress.png) | ![Onchain page](docs/screenshots/onchain.png) |
 
@@ -27,7 +28,7 @@ It also shows how each company's share price and mNAV may move under SOL price s
 
 | Layer | Choice |
 |---|---|
-| Sources | CoinGecko API (public treasury holdings and transactions, SOL and BTC market data, Solana onchain pools), Solana RPC (LST stake pools), SEC EDGAR XBRL and filings, Yahoo Finance equity prices and share counts |
+| Sources | CoinGecko API (public treasury holdings and transactions, SOL and BTC market data, Solana onchain pools), Solana RPC (LST stake pools), SEC EDGAR XBRL (balance sheets, crypto-asset cost and SOL counts) and filings, Yahoo Finance equity prices and share counts |
 | Batch pipeline | Python (`datrisk` CLI) on a GitHub Actions schedule ([`pipeline.yml`](.github/workflows/pipeline.yml)): ingest → ETL → SQL metrics and risk → LightGBM → Chronos-2 → publish |
 | Intraday prices | Scheduled jobs store 5-minute SOL prices (last 24 hours, twice a day) and 1-minute OHLCV for the SOL/USDC and DFDVx/SOL pools (hourly). An optional local collector samples the SOL spot price every minute |
 | Storage | One PostgreSQL database: raw API payloads as JSONB (`raw`), run logs (`ops`), normalized data (`core`), metrics (`mart`), forecasts and scores (`ml`) |
@@ -55,6 +56,19 @@ CoinGecko is the main data source. Every response is stored as JSONB in `raw.res
 - **Tokenized treasury stock.** DFDVx, a tokenized DeFi Development share, trades 24/7 on Solana DEXes. The pipeline stores the largest DFDVx/SOL pool's daily, hourly and minute candles from CoinGecko's onchain API, and the Onchain page compares them with the Nasdaq close, so the stock can be read on weekends.
 - **Treasury liquid staking tokens.** dfdvSOL and fwdSOL are the LSTs of DeFi Development and Forward Industries. Their SOL value is read directly from the Sanctum stake pool accounts with `getMultipleAccounts` and decoded from the SPL Stake Pool layout (`total_lamports / pool_token_supply`), because their market prices are stale or too thinly traded to use ([`pipeline/datrisk/etl.py`](pipeline/datrisk/etl.py), `parse_stake_pools`).
 - **Minute-level SOL.** The Orca SOL/USDC pool's 1-minute candles stand in for an always-on price collector.
+
+## Does the risk score work?
+
+Every build tests each risk measure against what happened next: the Spearman correlation with the stock's maximum drawdown over the next 20 and 60 sessions, pooled over the four core companies, with a moving-block bootstrap interval ([`pipeline/datrisk/analysis.py`](pipeline/datrisk/analysis.py)). A composite score is shown only if it passes a rule fixed before testing (negative correlation, interval below zero, same sign at three of four companies). On data to 2026-12-04:
+
+| Measure | ρ with next 20-session max drawdown (95% interval) | Companies with ρ < 0 | Passes |
+|---|---|---|---|
+| Risk score v1 (cost cushion, β, mNAV gap, dilution, forecast) | +0.25 [+0.15, +0.40] | 2 / 4 | no |
+| Risk score v2a (solvency, premium, dilution, shrunk β) | −0.04 [−0.27, +0.15] | 1 / 4 | no |
+| Risk score v2b (v2a + cost cushion when indebted) | −0.01 [−0.23, +0.20] | 1 / 4 | no |
+| **mNAV (EV) alone** | **−0.39 [−0.54, −0.22]** | **4 / 4** | **yes** |
+
+So the dashboard shows no composite score: it leads with mNAV and shows the cover price as a structural measure (the sample has no default to validate it against). The same step finds that a constant β of 1 predicts next quarter's β better than the measured β (mean absolute error 0.23 vs 0.35), and that DFDVx's weekend move anticipates the Monday gap (correlation 0.48 over 31 closures) only because it tracks SOL: out of sample it adds nothing beyond β × SOL's weekend move. The plan and full results are in [`docs/analysis-plan.md`](docs/analysis-plan.md).
 
 ## Forecasts and how far to trust them
 
