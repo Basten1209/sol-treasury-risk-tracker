@@ -121,9 +121,9 @@ export default async function OnchainPage() {
         <div className="mt-4 grid gap-3 text-sm lg:grid-cols-2">
           <p>
             <strong>In the SOL model.</strong> Activity momentum, stablecoin growth and TVL in SOL terms were added to LightGBM. In
-            cross-validation they lowered its median pinball loss {gain(cv["lgbm_0.5"], cv["lgbm_onchain_0.5"])} ({loss("lgbm_0.5")} →{" "}
-            {loss("lgbm_onchain_0.5")}), but the random walk is still lower ({loss("rw_0.5")}), so SOL scenarios keep using the random
-            walk.
+            cross-validation its median pinball loss went from {loss("lgbm_0.5")} to {loss("lgbm_onchain_0.5")} (
+            {gain(cv["lgbm_0.5"], cv["lgbm_onchain_0.5"])}), but the random walk is still lower ({loss("rw_0.5")}), so SOL scenarios keep
+            using the random walk.
           </p>
           <p>
             <strong>In the Chronos-2 share-price forecast.</strong> Given the SOL path, adding activity as past covariates changed the
