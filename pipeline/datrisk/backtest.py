@@ -4,9 +4,16 @@ Variants, all on the split-adjusted log share price:
   1 random_walk   last price, quantiles from 60-session realized volatility
   2 univariate    Chronos-2, price only
   3 past_cov      + past-only covariates (market-cap mNAV, beta, volume)
-  4 sol_forecast  + known-future SOL along the selected SOL model's median path
-                  (the random walk when LightGBM did not beat it: flat SOL)
+  4 sol_forecast  + known-future SOL along a flat path (the random walk's median; the
+                  LightGBM SOL model is evaluated on SOL itself, in its cross-validation)
   5 oracle        + the SOL path that actually happened (an upper bound)
+  6 past_cov_onchain  3 + Solana network activity (DEX volume, chain fees, stablecoin
+                  supply) as past-only covariates
+  7 oracle_onchain    5 + the same activity covariates. Production forecasts use them only
+                  when 7 beats 5 at 20 sessions (forecast.onchain_decision)
+  8 oracle_onchain_known  5 + the activity that actually happened over the forecast window,
+                  as known-future covariates. A diagnostic upper bound: if even the realized
+                  activity does not help, a model forecasting activity cannot either.
 
 The gap between 4 and 5 is the cost of not knowing SOL, which is why the
 dashboard shows forecasts per SOL scenario rather than one number.
@@ -26,16 +33,28 @@ from psycopg.types.json import Jsonb
 
 from datrisk.forecast import (
     HORIZON,
+    ONCHAIN_COVARIATES,
     QUANTILES,
     _is_level,
     build_context,
+    chain_covariates,
     future_frame,
+    load_chain,
     load_chronos,
     load_dat,
     predict_prices,
 )
 
-VARIANTS = ("random_walk", "univariate", "past_cov", "sol_forecast", "oracle")
+VARIANTS = (
+    "random_walk",
+    "univariate",
+    "past_cov",
+    "sol_forecast",
+    "oracle",
+    "past_cov_onchain",
+    "oracle_onchain",
+    "oracle_onchain_known",
+)
 EVAL_HORIZONS = (5, 10, 20)
 Z = {0.05: -1.6449, 0.1: -1.2816, 0.25: -0.6745, 0.5: 0.0, 0.75: 0.6745, 0.9: 1.2816, 0.95: 1.6449}
 
@@ -67,14 +86,17 @@ def backtest(conn: psycopg.Connection, n_origins: int = 26, step: int = 5) -> di
     usable = sessions[: len(sessions) - HORIZON]
     origins = usable[::-1][::step][:n_origins][::-1]
     dat_all = load_dat(conn, sessions[-1])
+    chain = load_chain(conn)
     pipe, model_ver = load_chronos()
     records: list[dict[str, Any]] = []
     for origin in origins:
         o = pd.Timestamp(origin)
         dat = dat_all[dat_all["date"] <= o]
-        ctx, state = build_context(dat, origin)
+        ctx, state = build_context(dat, origin, chain=chain)
         if ctx.empty:
             continue
+        onchain = [c for c in ONCHAIN_COVARIATES if c in ctx.columns]
+        full, ctx = ctx, ctx.drop(columns=onchain)  # ctx: without network activity, as before
         px_actual, sol_actual = _actuals(dat_all, o)
         dates = pd.bdate_range(o + pd.offsets.BDay(1), periods=HORIZON)
         tickers = list(ctx["item_id"].unique())
@@ -90,7 +112,22 @@ def backtest(conn: psycopg.Connection, n_origins: int = 26, step: int = 5) -> di
             if np.isnan(path).any():
                 path = np.nan_to_num(path, nan=0.0)
             oracle_frames.append(future_frame(ctx[ctx["item_id"] == t], state, origin, path))
-        preds["oracle"] = predict_prices(pipe, ctx, pd.concat(oracle_frames, ignore_index=True))
+        oracle_future = pd.concat(oracle_frames, ignore_index=True)
+        preds["oracle"] = predict_prices(pipe, ctx, oracle_future)
+        if onchain:
+            preds["past_cov_onchain"] = predict_prices(
+                pipe, full.drop(columns=["log_sol", "log_cost_ratio"]), None
+            )
+            preds["oracle_onchain"] = predict_prices(pipe, full, oracle_future)
+            realized = chain_covariates(chain, dates)[onchain].reset_index(drop=True)
+            known = pd.concat(
+                [
+                    f.reset_index(drop=True).join(realized)
+                    for _, f in oracle_future.groupby("item_id", sort=False)
+                ],
+                ignore_index=True,
+            )
+            preds["oracle_onchain_known"] = predict_prices(pipe, full, known)
 
         for t in tickers:
             hist = ctx.loc[ctx["item_id"] == t, "log_px"].dropna()
@@ -105,7 +142,7 @@ def backtest(conn: psycopg.Connection, n_origins: int = 26, step: int = 5) -> di
                     continue
                 rw = np.array([last + Z[a] * sigma * math.sqrt(h) for a in QUANTILES])
                 qsets = {"random_walk": rw}
-                for v in ("univariate", "past_cov", "sol_forecast", "oracle"):
+                for v in (v for v in VARIANTS if v in preds):
                     g = preds[v][preds[v]["item_id"] == t].sort_values("timestamp")
                     qcols = sorted((c for c in g.columns if _is_level(c)), key=float)
                     qsets[v] = g[qcols].to_numpy()[h - 1]

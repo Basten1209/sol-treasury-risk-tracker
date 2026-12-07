@@ -1,15 +1,18 @@
 """`datrisk forecast`: SOL quantile paths (LightGBM) and DAT price scenarios (Chronos-2), plan 8.
 
 Stage A trains LightGBM quantile models of the SOL log return k calendar days
-ahead (k = 1..32) on SOL and BTC daily data since 2020 and checks each quantile
-against a random walk (zero drift, 30-day realized volatility) with
+ahead (k = 1..32) on SOL and BTC daily data since 2020, once with market
+features only and once adding Solana network activity (DefiLlama: DEX volume,
+chain fees, stablecoin supply, TVL in SOL), and checks each
+quantile against a random walk (zero drift, 30-day realized volatility) with
 expanding-window cross-validation. Each of q10, q50 and q90 comes from
-whichever model had the lower pinball loss, so LightGBM is used only where it
-measurably helps.
+whichever of the three had the lowest pinball loss, so a model is used only
+where it measurably helps.
 
 Stage B feeds each core company's split-adjusted log price to Chronos-2 with
-past-only covariates (market-cap mNAV, beta, volume) and known-future ones
-(log SOL, log cost/SOL), once per SOL scenario: the three LightGBM paths and
+past-only covariates (market-cap mNAV, beta, volume, and Solana network
+activity when the latest backtest shows it helps) and known-future ones
+(log SOL, log cost/SOL), once per SOL scenario: the three model paths and
 seven fixed stress paths. Within a scenario the SOL path is fixed, so mNAV is
 monotonic in the share price and price quantiles map to mNAV quantiles.
 
@@ -36,13 +39,16 @@ QUANTILES = [0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95]
 SOL_ALPHAS = (0.1, 0.5, 0.9)
 MAX_DAYS = 32
 STRESS = (-0.40, -0.20, -0.10, 0.0, 0.10, 0.20, 0.40)
-LGBM_VER = "lgbm-v1"
+LGBM_VER = "lgbm-v2"  # v2: optional Solana network activity features
 CHRONOS_MODEL = "amazon/chronos-2"
 Z = {0.1: -1.2815515655446004, 0.5: 0.0, 0.9: 1.2815515655446004}
 FEATURES = [
     "r1", "r3", "r7", "r14", "r30", "rv7", "rv30", "pk7", "pk30", "dd90",
     "btc_r1", "btc_r7", "btc_r30", "solbtc30", "volz30", "k",
 ]  # fmt: skip
+# Solana network activity, from the previous complete UTC day (core.chain_metrics_daily)
+ONCHAIN_FEATURES = ["dex_mom", "fees_mom", "stable_g30", "tvl_sol_g30"]
+ONCHAIN_COVARIATES = ["log_dex_vol7", "log_fees7", "log_stables"]
 LGBM_PARAMS = {
     "objective": "quantile", "n_estimators": 400, "learning_rate": 0.03, "num_leaves": 15, "min_child_samples": 200,
     "subsample": 0.8, "subsample_freq": 1, "colsample_bytree": 0.8, "random_state": 7, "verbose": -1,
@@ -95,6 +101,48 @@ def sol_features(df: pd.DataFrame) -> pd.DataFrame:
     return f
 
 
+def load_chain(conn: psycopg.Connection, chain: str = "solana") -> pd.DataFrame:
+    """Daily network activity by UTC day (the day the value covers), one column per metric."""
+    rows = conn.execute(
+        "SELECT day, metric, value::float8 FROM core.chain_metrics_daily WHERE chain = %s", (chain,)
+    ).fetchall()
+    if not rows:
+        return pd.DataFrame()
+    df = pd.DataFrame(rows, columns=["day", "metric", "value"])
+    df["day"] = pd.to_datetime(df["day"])
+    return df.pivot_table(index="day", columns="metric", values="value").asfreq("D")
+
+
+def _mom(x: pd.Series) -> pd.Series:
+    """ln(7-day mean / 30-day mean): activity momentum."""
+    return np.log(x.rolling(7, min_periods=5).mean() / x.rolling(30, min_periods=20).mean())
+
+
+def chain_features(chain: pd.DataFrame, sol: pd.Series) -> pd.DataFrame:
+    """Features dated d use activity up to day d-1, the last day complete at 00:00 UTC of d."""
+    c = chain.shift(1)
+    f = pd.DataFrame(index=c.index)
+    for col, name in (
+        ("dex_volume_usd", "dex_mom"),
+        ("chain_fees_usd", "fees_mom"),
+    ):
+        f[name] = _mom(c[col].where(c[col] > 0)) if col in c else np.nan
+    st = np.log(c["stablecoins_usd"]) if "stablecoins_usd" in c else pd.Series(np.nan, index=c.index)
+    f["stable_g30"] = st - st.shift(30)
+    if "tvl_usd" in c:
+        tvl_sol = np.log(c["tvl_usd"]) - np.log(sol.reindex(c.index).ffill())
+        f["tvl_sol_g30"] = tvl_sol - tvl_sol.shift(30)
+    else:
+        f["tvl_sol_g30"] = np.nan
+    return f
+
+
+def with_chain(feats: pd.DataFrame, chain: pd.DataFrame, sol: pd.Series) -> pd.DataFrame:
+    if chain.empty:
+        return feats.assign(**{c: np.nan for c in ONCHAIN_FEATURES})
+    return feats.join(chain_features(chain, sol)[ONCHAIN_FEATURES], how="left")
+
+
 def training_rows(f: pd.DataFrame, sol: pd.Series, cutoff: pd.Timestamp) -> pd.DataFrame:
     """One row per (date, k): features at the date, target ln(S[d+k]/S[d]) realized by `cutoff`."""
     s = np.log(sol)
@@ -114,40 +162,54 @@ def pinball(y: np.ndarray, q: np.ndarray, alpha: float) -> float:
     return float(np.mean(np.maximum(alpha * d, (alpha - 1) * d)))
 
 
-def fit_quantiles(x: pd.DataFrame) -> dict[float, Any]:
+FEATURE_SETS = {"lgbm": FEATURES, "lgbm_onchain": FEATURES + ONCHAIN_FEATURES}
+
+
+def fit_quantiles(x: pd.DataFrame, features: list[str] = FEATURES) -> dict[float, Any]:
     import lightgbm as lgb
 
     models = {}
     for alpha in SOL_ALPHAS:  # native API (no scikit-learn); the parameter names are LightGBM aliases
-        data = lgb.Dataset(x[FEATURES], x["y"], free_raw_data=False)
+        data = lgb.Dataset(x[features], x["y"], free_raw_data=False)
         models[alpha] = lgb.train({**LGBM_PARAMS, "alpha": alpha}, data)
     return models
 
 
-def predict_quantiles(models: dict[float, Any], x: pd.DataFrame) -> np.ndarray:
+def predict_quantiles(
+    models: dict[float, Any], x: pd.DataFrame, features: list[str] = FEATURES
+) -> np.ndarray:
     """Rows x 3 array (q10, q50, q90), sorted so quantiles never cross."""
-    return np.sort(np.column_stack([models[a].predict(x[FEATURES]) for a in SOL_ALPHAS]), axis=1)
+    return np.sort(np.column_stack([models[a].predict(x[features]) for a in SOL_ALPHAS]), axis=1)
 
 
-def cross_validate(x: pd.DataFrame, folds: int = 6, block_days: int = 180) -> dict[str, Any]:
-    """Expanding-window CV with a MAX_DAYS gap; pinball loss of LightGBM vs a random walk."""
+def cross_validate(
+    x: pd.DataFrame, folds: int = 6, block_days: int = 180, feature_sets: dict[str, list[str]] | None = None
+) -> dict[str, Any]:
+    """Expanding-window CV with a MAX_DAYS gap; pinball loss of each LightGBM feature set and of a
+    random walk, per quantile. `choice` names the lowest-loss model per quantile."""
+    sets = feature_sets or FEATURE_SETS
     end = x["d"].max()
-    scores: dict[str, list[float]] = {f"{m}_{a}": [] for m in ("lgbm", "rw") for a in SOL_ALPHAS}
+    scores: dict[str, list[float]] = {f"{m}_{a}": [] for m in (*sets, "rw") for a in SOL_ALPHAS}
     for i in range(folds, 0, -1):
         start = end - pd.Timedelta(days=block_days * i)
         test = x[(x["d"] > start) & (x["d"] <= start + pd.Timedelta(days=block_days))]
         train = x[x["d"] + pd.Timedelta(days=MAX_DAYS) <= start]
         if len(test) == 0 or len(train) < 5000:
             continue
-        q = predict_quantiles(fit_quantiles(train), test)
         y = test["y"].to_numpy()
         sigma = test["rv30"].to_numpy() * np.sqrt(test["k"].to_numpy())
-        for j, a in enumerate(SOL_ALPHAS):
-            scores[f"lgbm_{a}"].append(pinball(y, q[:, j], a))
+        for name, feats in sets.items():
+            q = predict_quantiles(fit_quantiles(train, feats), test, feats)
+            for j, a in enumerate(SOL_ALPHAS):
+                scores[f"{name}_{a}"].append(pinball(y, q[:, j], a))
+        for a in SOL_ALPHAS:
             scores[f"rw_{a}"].append(pinball(y, Z[a] * sigma, a))
-    mean = {k: float(np.mean(v)) for k, v in scores.items() if v}
-    mean["folds"] = len(scores["lgbm_0.5"])
-    mean["use_lgbm"] = {str(a): bool(mean.get(f"lgbm_{a}", 1) < mean.get(f"rw_{a}", 0)) for a in SOL_ALPHAS}
+    mean: dict[str, Any] = {k: float(np.mean(v)) for k, v in scores.items() if v}
+    mean["folds"] = len(scores["rw_0.5"])
+    mean["choice"] = {
+        str(a): min((*sets, "rw"), key=lambda m, a=a: mean.get(f"{m}_{a}", math.inf)) for a in SOL_ALPHAS
+    }
+    mean["use_lgbm"] = {k: v != "rw" for k, v in mean["choice"].items()}
     return mean
 
 
@@ -156,16 +218,19 @@ def future_business_days(origin: dt.date, n: int = HORIZON) -> list[pd.Timestamp
 
 
 def sol_paths(
-    models: dict[float, Any], feat_row: pd.Series, origin: dt.date, use_lgbm: dict[str, bool]
+    models: dict[str, dict[float, Any]], feat_row: pd.Series, origin: dt.date, choice: dict[str, str]
 ) -> pd.DataFrame:
     """q10/q50/q90 of ln(S_h / S_origin) for each of the next HORIZON business days, each quantile
-    from LightGBM or the random walk, whichever won cross-validation."""
+    from the model that won cross-validation: a LightGBM feature set (FEATURE_SETS) or "rw"."""
     dates = future_business_days(origin)
     x = pd.DataFrame([feat_row] * len(dates))
     x["k"] = [(d.date() - origin).days for d in dates]
-    lgbm = predict_quantiles(models, x)
+    preds = {name: predict_quantiles(m, x, FEATURE_SETS[name]) for name, m in models.items()}
     sigma = float(feat_row["rv30"]) * np.sqrt(x["k"].to_numpy())
-    cols = [lgbm[:, j] if use_lgbm[str(a)] else Z[a] * sigma for j, a in enumerate(SOL_ALPHAS)]
+    cols = [
+        Z[a] * sigma if choice[str(a)] == "rw" else preds[choice[str(a)]][:, j]
+        for j, a in enumerate(SOL_ALPHAS)
+    ]
     q = np.sort(np.column_stack(cols), axis=1)
     return pd.DataFrame(
         {"target_date": [d.date() for d in dates], "q10": q[:, 0], "q50": q[:, 1], "q90": q[:, 2]}
@@ -194,10 +259,25 @@ def load_dat(conn: psycopg.Connection, origin: dt.date) -> pd.DataFrame:
     return df
 
 
+def chain_covariates(chain: pd.DataFrame, idx: pd.DatetimeIndex) -> pd.DataFrame:
+    """Past-only covariates on business days: a session closes at 20:00-21:00 UTC, before the
+    day's activity is complete, so session d sees activity up to day d-1."""
+    c = chain.shift(1)
+    out = pd.DataFrame(index=c.index)
+    for col, name in (
+        ("dex_volume_usd", "log_dex_vol7"),
+        ("chain_fees_usd", "log_fees7"),
+    ):
+        out[name] = np.log(c[col].where(c[col] > 0).rolling(7, min_periods=5).mean()) if col in c else np.nan
+    out["log_stables"] = np.log(c["stablecoins_usd"]) if "stablecoins_usd" in c else np.nan
+    return out.reindex(idx, method="ffill")
+
+
 def build_context(
-    dat: pd.DataFrame, origin: dt.date, min_obs: int = 60
+    dat: pd.DataFrame, origin: dt.date, min_obs: int = 60, chain: pd.DataFrame | None = None
 ) -> tuple[pd.DataFrame, dict[str, dict]]:
-    """Business-day context per ticker (holidays NaN) plus the state at the origin for mNAV conversion."""
+    """Business-day context per ticker (holidays NaN) plus the state at the origin for mNAV conversion.
+    With `chain`, adds Solana network activity as past-only covariates (ONCHAIN_COVARIATES)."""
     frames, state = [], {}
     for ticker, g in dat.groupby("ticker"):
         g = g.set_index("date").sort_index()
@@ -214,6 +294,8 @@ def build_context(
         c["mnav_mcap"] = g["mnav_mcap"].reindex(idx).ffill().bfill()
         c["beta_60"] = g["beta_60"].reindex(idx).ffill().bfill()
         c["log_volume"] = np.log1p(g["volume"].reindex(idx)).ffill().bfill()
+        if chain is not None and not chain.empty:
+            c = c.join(chain_covariates(chain, idx))
         c = c.ffill().bfill().assign(log_px=c["log_px"])  # covariates complete; target keeps its gaps
         c["item_id"], c["timestamp"] = ticker, idx
         frames.append(c.reset_index(drop=True))
@@ -316,22 +398,23 @@ def run_sol_stage(
     conn: psycopg.Connection, origin: dt.date
 ) -> tuple[pd.DataFrame, dict[str, Any], uuid.UUID]:
     daily = load_daily(conn)
-    feats = sol_features(daily)
+    feats = with_chain(sol_features(daily), load_chain(conn), daily["sol"])
     cutoff = pd.Timestamp(origin)
     x = training_rows(feats, daily["sol"], cutoff)
     cv = cross_validate(x)
-    models = fit_quantiles(x)
+    used = {c for c in cv["choice"].values() if c != "rw"}
+    models = {name: fit_quantiles(x, FEATURE_SETS[name]) for name in used}
     row = feats.loc[:cutoff].iloc[-1]
-    paths = sol_paths(models, row, origin, cv["use_lgbm"])
+    paths = sol_paths(models, row, origin, cv["choice"])
     run_id = uuid.uuid4()
     used = set(cv["use_lgbm"].values())
     rule = "mixed" if len(used) > 1 else ("lgbm" if used == {True} else "random_walk")
     conn.execute(
         """INSERT INTO ml.model_runs (model_run_id, origin, stage, model_ver, config, metrics, input_hash)
            VALUES (%s, %s, 'sol_quantiles', %s, %s, %s, %s)""",
-        (run_id, origin, LGBM_VER, Jsonb({"params": LGBM_PARAMS, "features": FEATURES, "max_days": MAX_DAYS,
+        (run_id, origin, LGBM_VER, Jsonb({"params": LGBM_PARAMS, "feature_sets": FEATURE_SETS, "max_days": MAX_DAYS,
                                            "train_rows": len(x), "feature_date": str(row.name.date())}),
-         Jsonb(cv), _hash_frame(x[FEATURES + ["y"]])),
+         Jsonb(cv), _hash_frame(x[FEATURES + ONCHAIN_FEATURES + ["y"]])),
     )  # fmt: skip
     with conn.cursor() as cur:
         cur.executemany(
@@ -350,18 +433,22 @@ def run_dat_stage(
     conn: psycopg.Connection, origin: dt.date, paths: pd.DataFrame, pipe=None, model_ver=None
 ) -> dict[str, Any]:
     dat = load_dat(conn, origin)
-    ctx, state = build_context(dat, origin)
+    use_onchain, evidence = onchain_decision(conn)
+    ctx, state = build_context(dat, origin, chain=load_chain(conn) if use_onchain else None)
     if ctx.empty:
         return {"tickers": 0}
     if pipe is None:
         pipe, model_ver = load_chronos()
+    if use_onchain:
+        model_ver = f"{model_ver}+onchain"
     run_id = uuid.uuid4()
     scen = scenarios(paths)
     conn.execute(
         """INSERT INTO ml.model_runs (model_run_id, origin, stage, model_ver, config, input_hash)
            VALUES (%s, %s, 'dat_scenarios', %s, %s, %s)""",
         (run_id, origin, model_ver, Jsonb({"model": CHRONOS_MODEL, "quantiles": QUANTILES, "horizon": HORIZON,
-                                           "scenarios": list(scen), "tickers": sorted(state)}),
+                                           "scenarios": list(scen), "tickers": sorted(state),
+                                           "onchain_covariates": use_onchain, "onchain_evidence": evidence}),
          _hash_frame(ctx.drop(columns=["timestamp"]))),
     )  # fmt: skip
     rows = []
@@ -390,6 +477,24 @@ def run_dat_stage(
             rows,
         )
     return {"tickers": len(state), "scenarios": len(scen), "rows": len(rows), "model_ver": model_ver}
+
+
+def onchain_decision(conn: psycopg.Connection, horizon: int = 20) -> tuple[bool, dict[str, Any]]:
+    """Use network-activity covariates in production only if the latest backtest says they lower the
+    conditional forecast error: oracle_onchain (SOL path known, plus activity) vs oracle, all core
+    companies, `horizon` sessions ahead."""
+    rows = dict(
+        conn.execute(
+            """SELECT variant, wql FROM ml.backtest_metrics
+               WHERE eval_id = (SELECT model_run_id FROM ml.model_runs WHERE stage = 'backtest'
+                                ORDER BY created_at DESC LIMIT 1)
+                 AND ticker = 'ALL' AND horizon = %s AND variant IN ('oracle', 'oracle_onchain')""",
+            (horizon,),
+        ).fetchall()
+    )
+    evidence = {"horizon": horizon, **{k: float(v) for k, v in rows.items()}}
+    use = "oracle_onchain" in rows and "oracle" in rows and rows["oracle_onchain"] < rows["oracle"]
+    return use, evidence
 
 
 def score_forecasts(conn: psycopg.Connection) -> int:

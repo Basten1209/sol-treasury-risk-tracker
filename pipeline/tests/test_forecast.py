@@ -47,14 +47,14 @@ def test_sol_paths_fall_back_to_the_random_walk_per_quantile():
     df = _daily(600)
     feats = forecast.sol_features(df)
     x = forecast.training_rows(feats, df["sol"], pd.Timestamp("2025-08-01"))
-    models = forecast.fit_quantiles(x)
+    models = {"lgbm": forecast.fit_quantiles(x)}
     row = feats.loc[: pd.Timestamp("2025-08-01")].iloc[-1]
     origin = dt.date(2025, 8, 1)
-    rw = forecast.sol_paths(models, row, origin, {"0.1": False, "0.5": False, "0.9": False})
+    rw = forecast.sol_paths({}, row, origin, {"0.1": "rw", "0.5": "rw", "0.9": "rw"})
     k = np.array([(d - origin).days for d in rw["target_date"]])
     expected_q90 = forecast.Z[0.9] * row["rv30"] * np.sqrt(k)
     assert np.allclose(rw["q90"], expected_q90) and np.allclose(rw["q50"], 0)
-    mixed = forecast.sol_paths(models, row, origin, {"0.1": True, "0.5": False, "0.9": True})
+    mixed = forecast.sol_paths(models, row, origin, {"0.1": "lgbm", "0.5": "rw", "0.9": "lgbm"})
     assert (mixed["q10"] <= mixed["q50"]).all() and (mixed["q50"] <= mixed["q90"]).all()
     assert len(rw) == forecast.HORIZON
 
@@ -75,3 +75,50 @@ def test_build_context_uses_split_adjusted_prices_and_origin_state():
     s = state["AAA"]
     assert s["shares"] == 2e6 and s["net_debt"] == 5e6 and s["mnav_basis"] == "ev"
     assert np.allclose(ctx["log_cost_ratio"], math.log(1.5))
+
+
+def _chain(n=400):
+    idx = pd.date_range("2024-01-01", periods=n, freq="D")
+    i = np.arange(n, dtype=float)
+    return pd.DataFrame(
+        {
+            "dex_volume_usd": 1e9 * (1 + i / n),
+            "chain_fees_usd": np.where(i < 200, 1e5, 2e5),
+            "stablecoins_usd": 1e10 * np.exp(i / 1000),
+            "tvl_usd": 5e9,
+        },
+        index=idx,
+    )
+
+
+def test_chain_features_use_only_the_previous_complete_day():
+    chain = _chain()
+    sol = pd.Series(100.0, index=chain.index)
+    f = forecast.chain_features(chain, sol)
+    # fees double on day 200 (2024-07-19): the feature dated that day must not see it yet
+    jump = chain.index[200]
+    assert f.loc[jump, "fees_mom"] == 0.0
+    assert f.loc[jump + pd.Timedelta(days=1), "fees_mom"] > 0
+    assert math.isclose(f.loc[chain.index[100], "stable_g30"], 30 / 1000)
+    assert math.isclose(f.loc[chain.index[100], "tvl_sol_g30"], 0.0, abs_tol=1e-12)
+    merged = forecast.with_chain(forecast.sol_features(_daily()), chain, _daily()["sol"])
+    assert set(forecast.ONCHAIN_FEATURES) <= set(merged.columns)
+    empty = forecast.with_chain(forecast.sol_features(_daily()), pd.DataFrame(), _daily()["sol"])
+    assert empty[forecast.ONCHAIN_FEATURES].isna().all().all()
+
+
+def test_chain_covariates_join_the_context_without_future_days():
+    chain = _chain(500)
+    dates = pd.bdate_range("2025-01-06", periods=80)
+    dat = pd.DataFrame({
+        "ticker": "AAA", "date": dates, "close": 2.0, "split_ratio": 1.0, "mnav_mcap": 0.8, "beta_60": 1.2,
+        "holdings": 1e6, "market_cap": 2e6, "ev": 2e6, "sol": 100.0, "avg_cost": 150.0, "volume": 1e5,
+    })  # fmt: skip
+    ctx, _ = forecast.build_context(dat, dates[-1].date(), min_obs=60, chain=chain)
+    assert set(forecast.ONCHAIN_COVARIATES) <= set(ctx.columns)
+    last = ctx.iloc[-1]
+    prev_day = dates[-1] - pd.Timedelta(days=1)
+    expected = np.log(chain["dex_volume_usd"].loc[prev_day - pd.Timedelta(days=6) : prev_day].mean())
+    assert math.isclose(last["log_dex_vol7"], expected)
+    plain, _ = forecast.build_context(dat, dates[-1].date(), min_obs=60)
+    assert not set(forecast.ONCHAIN_COVARIATES) & set(plain.columns)
