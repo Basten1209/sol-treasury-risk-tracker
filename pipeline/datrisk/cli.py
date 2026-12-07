@@ -5,6 +5,7 @@ uv run datrisk load-companies
 uv run datrisk check-config
 uv run datrisk ingest [--backfill] [--only treasury,market,onchain,sec,equities,lst] [--no-etl]
 uv run datrisk etl [--run-id RUN_ID]
+uv run datrisk collect-spot [--interval 60] [--iterations N]
 uv run datrisk report
 """
 
@@ -102,6 +103,14 @@ def cmd_etl(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_collect_spot(args: argparse.Namespace) -> int:
+    from datrisk import collector
+
+    n = collector.collect_spot(interval=args.interval, max_iterations=args.iterations)
+    print(f"stopped after {n} polls")
+    return 0
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     from datrisk import report
 
@@ -138,6 +147,11 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("etl", help="rebuild core rows from stored raw payloads")
     p.add_argument("--run-id", help="only this run (default: every run, oldest first)")
     p.set_defaults(func=cmd_etl)
+
+    p = sub.add_parser("collect-spot", help="poll the SOL spot price until stopped")
+    p.add_argument("--interval", type=float, default=60.0, help="seconds between polls")
+    p.add_argument("--iterations", type=int, help="stop after N polls (default: run until SIGTERM)")
+    p.set_defaults(func=cmd_collect_spot)
 
     sub.add_parser("report", help="row counts and time ranges of core tables").set_defaults(func=cmd_report)
 

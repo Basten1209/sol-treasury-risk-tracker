@@ -1,8 +1,14 @@
 # Local PostgreSQL for development. Credentials match DATABASE_URL in
 # .env.example; they are for this local container only.
 #
-#   docker compose up -d
+#   docker compose up -d --wait
 #   uv run datrisk migrate
+#
+# The SOL spot collector (plan 10.1 `spot`) runs only with its profile and
+# reads COINGECKO_API_KEY from .env through compose variable substitution:
+#
+#   docker compose --profile collector up -d --build
+#   docker compose logs -f spot-collector
 services:
   postgres:
     image: postgres:17.12-alpine
@@ -19,6 +25,20 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+
+  spot-collector:
+    profiles: ["collector"]
+    build: .
+    command: ["sh", "-c", "datrisk migrate && exec datrisk collect-spot"]
+    environment:
+      DATABASE_URL: postgresql://pipeline_rw:${POSTGRES_PASSWORD:-change-me}@postgres:5432/datrisk
+      COINGECKO_API_KEY: ${COINGECKO_API_KEY:-}
+      COINGECKO_PLAN: ${COINGECKO_PLAN:-pro}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 15s
 
 volumes:
   pgdata:

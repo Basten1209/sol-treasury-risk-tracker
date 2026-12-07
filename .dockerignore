@@ -1,0 +1,12 @@
+# Keep secrets and bulky local data out of the image build context.
+.env
+.env.*
+.git
+.venv
+data
+web
+docs
+scripts
+**/__pycache__
+.pytest_cache
+.ruff_cache
