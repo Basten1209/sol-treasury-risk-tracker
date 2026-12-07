@@ -6,7 +6,9 @@ INSERT INTO mart.features_daily (
     market_cap, debt, preferred, cash, bs_as_of, ev, holdings, holdings_as_of, sol_usclose, nav,
     mnav, mnav_mcap, sol_per_share, avg_cost, cost_source, cost_as_of, cost_cushion, unrealized_pct,
     r_px, r_sol, beta_30, beta_60, beta_90, downside_beta_60, corr_60, vol_ratio_60,
-    dilution_63, accumulation_63, sps_change_63, flags
+    dilution_63, accumulation_63, sps_change_63, flags,
+    holdings_source, net_claims, ltv, cover_px, cover_margin, locked_share, cover_px_liquid,
+    equity_elasticity, beta_60_se, beta_60_shrunk
 )
 WITH eq AS (
     -- split_index: product of all split ratios up to the session, to rescale share counts
@@ -26,7 +28,9 @@ asof AS (
     SELECT b.*,
            sol.price_usd AS sol_usclose,
            h.holding_balance AS holdings,
-           h.tx_date AS holdings_as_of,
+           h.as_of AS holdings_as_of,
+           h.source AS holdings_source,
+           lk.locked_share,
            sh.shares AS shares_reported,
            sh.source AS shares_source,
            sh.as_of AS shares_as_of,
@@ -55,12 +59,25 @@ asof AS (
           AND p.source_ts <= b.close_utc AND p.source_ts > b.close_utc - interval '1 hour'
         ORDER BY p.source_ts DESC LIMIT 1
     ) sol ON true
-    -- holdings: balance after the latest transaction already announced
+    -- holdings: balance after the latest transaction already announced, or the SOL count in a
+    -- 10-Q/10-K filed since, for companies whose XBRL units count SOL (CoinGecko can lag a quarter)
     LEFT JOIN LATERAL (
-        SELECT holding_balance, tx_date FROM core.treasury_transactions t
-        WHERE t.entity_id = b.entity_id AND t.coin_id = 'solana' AND t.available_at <= b.close_utc
-        ORDER BY t.tx_date DESC, t.available_at DESC LIMIT 1
+        SELECT holding_balance, as_of, source FROM (
+            SELECT t.holding_balance, t.tx_date AS as_of, 'coingecko' AS source, t.available_at, 0 AS prio
+            FROM core.treasury_transactions t
+            WHERE t.entity_id = b.entity_id AND t.coin_id = 'solana' AND t.available_at <= b.close_utc
+            UNION ALL
+            SELECT q.sol_units, q.period_end, 'xbrl', q.available_at, 1
+            FROM mart.crypto_quarters q
+            WHERE q.ticker = b.ticker AND q.units_source = 'xbrl' AND q.available_at <= b.close_utc
+        ) x
+        ORDER BY x.as_of DESC, x.prio, x.available_at DESC LIMIT 1
     ) h ON true
+    LEFT JOIN LATERAL (
+        SELECT q.locked_share FROM mart.crypto_quarters q
+        WHERE q.ticker = b.ticker AND q.locked_share IS NOT NULL AND q.available_at <= b.close_utc
+        ORDER BY q.period_end DESC LIMIT 1
+    ) lk ON true
     -- shares: the most recent count from any source; manual > SEC > yfinance on the same date
     LEFT JOIN LATERAL (
         SELECT shares, source, as_of FROM (
@@ -111,15 +128,33 @@ asof AS (
         FROM core.manual_balance_sheet m
         WHERE m.ticker = b.ticker AND m.as_of = bs.as_of AND m.available_at <= b.close_utc
     ) mb ON true
-    -- average cost per SOL: manual (10-Q) > CoinGecko entity figure > weighted average of the
-    -- purchases whose value is known. CoinGecko's per-transaction average_entry_value_usd is
+    -- average cost per SOL: manual > latest usable 10-Q/10-K cost basis (mart.crypto_quarters)
+    -- rolled forward with later priced purchases > CoinGecko entity figure > weighted average of
+    -- the purchases whose value is known. CoinGecko's per-transaction average_entry_value_usd is
     -- the price of that purchase, not a running average, so it is not used directly.
     LEFT JOIN LATERAL (
         SELECT avg_cost, source, as_of, coverage FROM (
             SELECT avg_cost_usd AS avg_cost, 'manual' AS source, as_of, 1.0 AS coverage, 0 AS prio
             FROM core.manual_cost_basis WHERE ticker = b.ticker AND available_at <= b.close_utc
             UNION ALL
-            SELECT avg_entry_usd, 'coingecko_entity', fetched_at::date, 1.0, 1
+            SELECT (q.cost_usd + coalesce(a.v, 0)) / NULLIF(q.sol_units + coalesce(a.qp, 0), 0),
+                   'sec_filing', greatest(q.period_end, a.last_tx),
+                   (q.sol_units + coalesce(a.qp, 0)) / NULLIF(q.sol_units + coalesce(a.qa, 0), 0),
+                   1
+            FROM (SELECT * FROM mart.crypto_quarters
+                  WHERE ticker = b.ticker AND cost_usable AND available_at <= b.close_utc
+                  ORDER BY period_end DESC LIMIT 1) q
+            LEFT JOIN LATERAL (
+                SELECT sum(t.value_usd) AS v,
+                       sum(t.holding_net_change) FILTER (WHERE t.value_usd IS NOT NULL) AS qp,
+                       sum(t.holding_net_change) AS qa,
+                       max(t.tx_date) AS last_tx
+                FROM core.treasury_transactions t
+                WHERE t.entity_id = b.entity_id AND t.coin_id = 'solana' AND t.type = 'buy'
+                  AND t.tx_date > q.period_end AND t.available_at <= b.close_utc
+            ) a ON true
+            UNION ALL
+            SELECT avg_entry_usd, 'coingecko_entity', fetched_at::date, 1.0, 2
             FROM core.treasury_snapshots
             WHERE entity_id = b.entity_id AND coin_id = 'solana' AND avg_entry_usd IS NOT NULL
               AND fetched_at <= b.close_utc
@@ -127,7 +162,7 @@ asof AS (
             SELECT sum(value_usd) / NULLIF(sum(holding_net_change) FILTER (WHERE value_usd IS NOT NULL), 0),
                    'transactions', max(tx_date),
                    sum(holding_net_change) FILTER (WHERE value_usd IS NOT NULL) / NULLIF(sum(holding_net_change), 0),
-                   2
+                   3
             FROM core.treasury_transactions
             WHERE entity_id = b.entity_id AND coin_id = 'solana' AND type = 'buy' AND available_at <= b.close_utc
         ) c
@@ -176,6 +211,36 @@ ret AS (
            lag(v.holdings, 63) OVER (PARTITION BY v.entity_id ORDER BY v.session_date) AS holdings_63,
            lag(v.sps, 63) OVER (PARTITION BY v.entity_id ORDER BY v.session_date) AS sps_63
     FROM val2 v
+),
+win AS (
+    SELECT r.*,
+           regr_count(r_px, r_sol) OVER w30 AS n30,
+           regr_slope(r_px, r_sol) OVER w30 AS b30,
+           regr_count(r_px, r_sol) OVER w60 AS n60,
+           regr_slope(r_px, r_sol) OVER w60 AS b60,
+           regr_sxx(r_px, r_sol) OVER w60 AS sxx60,
+           regr_syy(r_px, r_sol) OVER w60 AS syy60,
+           regr_sxy(r_px, r_sol) OVER w60 AS sxy60,
+           regr_count(r_px, r_sol) OVER w90 AS n90,
+           regr_slope(r_px, r_sol) OVER w90 AS b90,
+           count(*) FILTER (WHERE r_sol < 0 AND r_px IS NOT NULL) OVER w60 AS n60_down,
+           regr_slope(r_px, r_sol) FILTER (WHERE r_sol < 0) OVER w60 AS b60_down,
+           corr(r_px, r_sol) OVER w60 AS c60,
+           stddev_samp(r_px) OVER w60 / NULLIF(stddev_samp(r_sol) OVER w60, 0) AS vr60
+    FROM ret r
+    WINDOW w30 AS (PARTITION BY entity_id ORDER BY session_date ROWS BETWEEN 29 PRECEDING AND CURRENT ROW),
+           w60 AS (PARTITION BY entity_id ORDER BY session_date ROWS BETWEEN 59 PRECEDING AND CURRENT ROW),
+           w90 AS (PARTITION BY entity_id ORDER BY session_date ROWS BETWEEN 89 PRECEDING AND CURRENT ROW)
+),
+fin AS (
+    SELECT w.*,
+           CASE WHEN n60 >= 20 THEN b60 END AS beta60,
+           -- OLS standard error of the 60-session slope
+           CASE WHEN n60 >= 20 AND sxx60 > 0
+                THEN sqrt(greatest(syy60 - b60 * sxy60, 0) / ((n60 - 2) * sxx60)) END AS se60,
+           -- debt + preferred - cash, only where the balance sheet is usable (same rule as EV)
+           CASE WHEN bs_usable THEN debt + preferred - cash END AS q
+    FROM win w
 )
 SELECT
     entity_id, session_date, ticker, close, split_ratio, shares, shares_source, shares_as_of,
@@ -187,14 +252,12 @@ SELECT
     CASE WHEN cost_coverage >= 0.5 THEN 1 - avg_cost / NULLIF(sol_usclose, 0) END,
     CASE WHEN cost_coverage >= 0.5 THEN sol_usclose / NULLIF(avg_cost, 0) - 1 END,
     r_px, r_sol,
-    CASE WHEN regr_count(r_px, r_sol) OVER w30 >= 15 THEN regr_slope(r_px, r_sol) OVER w30 END,
-    CASE WHEN regr_count(r_px, r_sol) OVER w60 >= 20 THEN regr_slope(r_px, r_sol) OVER w60 END,
-    CASE WHEN regr_count(r_px, r_sol) OVER w90 >= 30 THEN regr_slope(r_px, r_sol) OVER w90 END,
-    CASE WHEN count(*) FILTER (WHERE r_sol < 0 AND r_px IS NOT NULL) OVER w60 >= 10
-         THEN regr_slope(r_px, r_sol) FILTER (WHERE r_sol < 0) OVER w60 END,
-    CASE WHEN regr_count(r_px, r_sol) OVER w60 >= 20 THEN corr(r_px, r_sol) OVER w60 END,
-    CASE WHEN regr_count(r_px, r_sol) OVER w60 >= 20
-         THEN stddev_samp(r_px) OVER w60 / NULLIF(stddev_samp(r_sol) OVER w60, 0) END,
+    CASE WHEN n30 >= 15 THEN b30 END,
+    beta60,
+    CASE WHEN n90 >= 30 THEN b90 END,
+    CASE WHEN n60_down >= 10 THEN b60_down END,
+    CASE WHEN n60 >= 20 THEN c60 END,
+    CASE WHEN n60 >= 20 THEN vr60 END,
     ln(NULLIF(shares, 0) / NULLIF(shares_63, 0))::float8,
     ln(NULLIF(holdings, 0) / NULLIF(holdings_63, 0))::float8,
     ln(NULLIF(sps, 0) / NULLIF(sps_63, 0))::float8,
@@ -206,6 +269,7 @@ SELECT
         'bs_currency', CASE WHEN bs_currency <> 'USD' THEN bs_currency END,
         'bs_stale', CASE WHEN bs_as_of < session_date - 200 THEN true END,
         'cost_age_days', session_date - cost_as_of,
+        'holdings_age_days', session_date - holdings_as_of,
         'cost_coverage', CASE WHEN cost_coverage < 1 THEN round(cost_coverage, 2) END,
         'bs_missing_tags', bs_missing_tags,
         'mnav_out_of_range', CASE WHEN mnav_raw NOT BETWEEN 0.05 AND 20 THEN round(mnav_raw, 3) END,
@@ -214,8 +278,17 @@ SELECT
         'share_count_implausible', CASE WHEN share_count_implausible THEN true END,
         'cash_spent_on_sol', CASE WHEN spent_after_bs <> 0 THEN round(spent_after_bs) END,
         'cg_m_nav', cg_m_nav
-    ))
-FROM ret
-WINDOW w30 AS (PARTITION BY entity_id ORDER BY session_date ROWS BETWEEN 29 PRECEDING AND CURRENT ROW),
-       w60 AS (PARTITION BY entity_id ORDER BY session_date ROWS BETWEEN 59 PRECEDING AND CURRENT ROW),
-       w90 AS (PARTITION BY entity_id ORDER BY session_date ROWS BETWEEN 89 PRECEDING AND CURRENT ROW);
+    )),
+    holdings_source,
+    q,
+    (q / NULLIF(nav, 0))::float8,
+    q / NULLIF(holdings, 0),
+    (1 - q / NULLIF(holdings, 0) / NULLIF(sol_usclose, 0))::float8,
+    locked_share,
+    q / NULLIF(holdings * (1 - coalesce(locked_share, 0)), 0),
+    CASE WHEN ev > 0 AND mcap > 0 THEN (ev / mcap)::float8 END,
+    se60,
+    -- shrink toward 1 with a normal prior of sd 0.5: weight on the estimate = 0.25 / (0.25 + se^2)
+    CASE WHEN beta60 IS NOT NULL AND se60 IS NOT NULL
+         THEN (0.25 * beta60 + se60 * se60) / (0.25 + se60 * se60) END
+FROM fin;

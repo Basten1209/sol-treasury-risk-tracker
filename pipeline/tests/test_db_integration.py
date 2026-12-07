@@ -227,6 +227,18 @@ def test_build_computes_asof_metrics(conn):
     assert abs(float(mnav) - 26e6 / 120e6) < 1e-12 and abs(float(mnav_mcap) - 0.2) < 1e-12
     assert float(cost) == 100.0 and abs(float(cushion) - (1 - 100 / 120)) < 1e-12
     assert abs(r_px - math.log(12 / 11)) < 1e-12
+    # leverage: net claims = $2M debt - $0 cash; SOL covers them at $2
+    q, ltv, cover_px, margin, elasticity = conn.execute(
+        """SELECT net_claims, ltv, cover_px, cover_margin, equity_elasticity
+           FROM mart.features_daily WHERE ticker = 'DFDV' AND session_date = '2025-04-10'"""
+    ).fetchone()
+    assert float(q) == 2e6 and abs(ltv - 2e6 / 120e6) < 1e-12 and float(cover_px) == 2.0
+    assert abs(margin - (1 - 2 / 120)) < 1e-12 and abs(elasticity - 26 / 24) < 1e-12
+    versions = {r[0] for r in conn.execute("SELECT DISTINCT weights_version FROM mart.risk_daily")}
+    assert versions == {"v1", "v2a", "v2b"}
+    # three sessions are far too few to validate anything: no composite score is adopted
+    assert result["risk_version"] is None
+    assert conn.execute("SELECT count(*) FROM mart.score_validation WHERE passes").fetchone()[0] == 0
     # the purchase announced 2025-04-07 is not visible before the next session opens
     first = conn.execute(
         "SELECT holdings FROM mart.features_daily WHERE ticker = 'DFDV' AND session_date = '2025-04-08'"

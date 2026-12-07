@@ -15,7 +15,17 @@ from typing import Any
 import psycopg
 from psycopg.types.json import Jsonb
 
+from datrisk import analysis
+
 SQL_DIR = Path(__file__).parent / "sql"
+MART_TABLES = (
+    "mart.crypto_quarters",
+    "mart.features_daily",
+    "mart.risk_daily",
+    "mart.score_validation",
+    "mart.analysis_stats",
+    "mart.weekend_signal",
+)
 CALENDAR_START = dt.date(2020, 1, 1)
 
 
@@ -101,15 +111,33 @@ def run_checks(conn: psycopg.Connection) -> list[dict[str, Any]]:
         not unattributed,
         [[e, d, float(u)] for e, d, u in unattributed],
     )
+    # Latest SEC cover-page count vs Yahoo's count on the same date (within a week). Comparing
+    # the two latest values flagged real changes in between, e.g. SKYA's 2026-11 tender offer.
     diverge = conn.execute(
         """WITH s AS (
-               SELECT DISTINCT ON (ticker, source) ticker, source, shares
-               FROM core.shares_outstanding WHERE source IN ('sec', 'yfinance')
-               ORDER BY ticker, source, as_of DESC)
-           SELECT a.ticker, a.shares, b.shares FROM s a JOIN s b USING (ticker)
-           WHERE a.source = 'sec' AND b.source = 'yfinance' AND abs(a.shares / b.shares - 1) > 0.10"""
+               SELECT DISTINCT ON (ticker) ticker, as_of, shares
+               FROM core.shares_outstanding WHERE source = 'sec' ORDER BY ticker, as_of DESC)
+           SELECT s.ticker, s.as_of::text, s.shares, y.shares
+           FROM s
+           JOIN LATERAL (
+               SELECT shares FROM core.shares_outstanding o
+               WHERE o.ticker = s.ticker AND o.source = 'yfinance'
+                 AND o.as_of BETWEEN s.as_of - 7 AND s.as_of
+               ORDER BY o.as_of DESC LIMIT 1
+           ) y ON true
+           WHERE abs(s.shares / y.shares - 1) > 0.10"""
     ).fetchall()
-    add("share_sources_agree", "warn", not diverge, {t: [float(a), float(b)] for t, a, b in diverge})
+    add("share_sources_agree", "warn", not diverge, {t: [d, float(a), float(b)] for t, d, a, b in diverge})
+    # SOL count in the latest filing vs CoinGecko's balance on the same date (plan K)
+    holdings_gap = conn.execute(
+        """SELECT DISTINCT ON (q.ticker) q.ticker, q.period_end::text, q.sol_units, q.cg_holdings
+           FROM mart.crypto_quarters q
+           WHERE q.units_source = 'xbrl' AND q.cg_holdings > 0
+           ORDER BY q.ticker, q.period_end DESC"""
+    ).fetchall()
+    gaps = {t: [d, float(u), float(c)] for t, d, u, c in holdings_gap if abs(float(u) / float(c) - 1) > 0.05}
+    # handled: companies with crypto_xbrl.units_are_sol take the filing count (features.sql)
+    add("holdings_match_filings", "info", not gaps, gaps)
     cg_gap = conn.execute(
         """SELECT ticker, round(mnav, 2), (flags->>'cg_m_nav')::numeric FROM mart.features_daily
            WHERE session_date = %s AND flags ? 'cg_m_nav'""",
@@ -145,21 +173,27 @@ def build(conn: psycopg.Connection) -> dict[str, Any]:
     try:
         with conn.transaction():
             conn.execute((SQL_DIR / "asof.sql").read_text())
-            conn.execute("TRUNCATE mart.features_daily, mart.risk_daily")
+            conn.execute("TRUNCATE " + ", ".join(MART_TABLES))
+            conn.execute((SQL_DIR / "crypto.sql").read_text())
             conn.execute((SQL_DIR / "features.sql").read_text())
             conn.execute((SQL_DIR / "risk.sql").read_text())
+            summary = analysis.run(conn)
             checks = run_checks(conn)
             if any(c["severity"] == "fatal" and not c["ok"] for c in checks):
                 raise GateFailed(checks)
-            counts = {
-                t: _scalar(conn, f"SELECT count(*) FROM {t}")
-                for t in ("mart.features_daily", "mart.risk_daily")
-            }
+            counts = {t: _scalar(conn, f"SELECT count(*) FROM {t}") for t in MART_TABLES}
             latest = _scalar(conn, "SELECT max(session_date) FROM mart.features_daily")
             conn.execute(
                 """UPDATE ops.builds SET status = 'published', finished_at = now(), as_of_session = %s,
-                       checks = %s, freshness = %s, row_counts = %s WHERE build_id = %s""",
-                (latest, Jsonb(checks), Jsonb(freshness(conn)), Jsonb(counts), build_id),
+                       checks = %s, freshness = %s, row_counts = %s, risk_version = %s WHERE build_id = %s""",
+                (
+                    latest,
+                    Jsonb(checks),
+                    Jsonb(freshness(conn)),
+                    Jsonb(counts),
+                    summary["risk_version"],
+                    build_id,
+                ),
             )
     except GateFailed as e:
         conn.execute(
@@ -179,5 +213,6 @@ def build(conn: psycopg.Connection) -> dict[str, Any]:
         "as_of_session": str(latest),
         "sessions": sessions,
         "row_counts": counts,
+        "risk_version": summary["risk_version"],
         "checks": checks,
     }
