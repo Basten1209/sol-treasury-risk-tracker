@@ -258,7 +258,7 @@ LEFT JOIN LATERAL (
 
 | 항목 | 결정 |
 |---|---|
-| 운영 | Neon PostgreSQL Free(Vercel 연동). 2026-12 기준 프로젝트당 저장 1GB, 컴퓨트 월 100 CU-시간, 5분 유휴 시 정지. 컴퓨트가 계속 깨어 있으면 약 180 CU-시간이므로, DB를 매분 깨우는 작업을 두지 않는다 |
+| 운영 | Neon PostgreSQL Free(Vercel Storage로 생성한 Vercel 관리 조직, PostgreSQL 18.7, us-east-1. 2026-12-07 초기화: 마이그레이션 001–004, 백필 요청 111건 실패 0건, 빌드·예측·백테스트 완료. 로컬·CI는 17). 2026-12 기준 프로젝트당 저장 1GB, 컴퓨트 월 100 CU-시간, 5분 유휴 시 정지. 컴퓨트가 계속 깨어 있으면 약 180 CU-시간이므로, DB를 매분 깨우는 작업을 두지 않는다 |
 | 로컬 | `docker compose up -d --wait`로 PostgreSQL 실행(`postgres:17.12-alpine`, Neon과 같은 17 계열). README 재현 경로 |
 | 계정 | 수집·배치는 `pipeline_rw`, 대시보드는 게시용 뷰와 필요한 정규화 테이블에 SELECT 권한만 가진 `dashboard_ro`를 사용 |
 | 마이그레이션 | `db/migrations/NNN_*.sql`, `datrisk migrate`가 파일마다 한 트랜잭션으로 적용하고 `ops.schema_migrations`에 SHA-256과 함께 기록한다. 이미 적용한 파일이 바뀌면 실패한다. 001(12/7)은 `raw`·`ops`·`core` 테이블, 002(12/7)는 주가 분할 처리(§5.2), `mart`는 003(12/9), `ml`은 004(12/11) |

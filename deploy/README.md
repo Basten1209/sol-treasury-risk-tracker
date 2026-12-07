@@ -2,7 +2,7 @@
 
 | Piece | Where | Cost |
 |---|---|---|
-| Database | Neon Free (Postgres 17, AWS us-east-1) | Free: 1 GB storage, 100 CU-hours a month, scale to zero after 5 idle minutes |
+| Database | Neon Free via Vercel Storage (Postgres 18, AWS us-east-1); local and CI use Postgres 17 | Free: 1 GB storage, 100 CU-hours a month, scale to zero after 5 idle minutes |
 | Scheduled pipeline | GitHub Actions, [`.github/workflows/pipeline.yml`](../.github/workflows/pipeline.yml) | Free for a public repository |
 | Dashboard | Vercel (Next.js in `web/`) | Free (Hobby) |
 | SOL spot every 60 s | Optional, local only: `docker compose --profile collector up -d --build` | - |
@@ -20,10 +20,15 @@ hourly pool job, two crypto refreshes and one daily close that is roughly
 
 ## 1. Neon
 
-1. Create a project at <https://console.neon.tech> (Postgres 17, AWS US East 1).
-2. Copy the **direct** connection string (Dashboard → Connect, pooling off).
+1. If your Neon organization is managed by Vercel (its name starts with "Vercel:"), create the database in
+   Vercel: Storage → Create Database → Neon, region Washington, D.C. (US East), Free plan. Otherwise create
+   a project at <https://console.neon.tech> in US East.
+2. Copy the **direct** connection string (`DATABASE_URL_UNPOOLED` in Vercel, or Connect with pooling off in Neon).
 3. Add it to `.env` yourself: `NEON_DATABASE_URL="postgresql://…?sslmode=require"`.
-4. `deploy/neon/bootstrap.sh` creates the schema, backfills all sources and prints the report.
+4. `deploy/neon/bootstrap.sh` creates the schema, backfills all sources and prints the report. Then, with
+   `DATABASE_URL` set to the same string: `datrisk build`, `datrisk forecast`, `datrisk build`, `datrisk backtest`.
+5. Create the dashboard role with its own password (keep it in `.env` as `NEON_DATABASE_URL_READONLY`, pooled
+   host) and run `DATABASE_URL=… DATABASE_URL_READONLY=… uv run datrisk grant-readonly`.
 
 ## 2. GitHub Actions
 
@@ -41,8 +46,8 @@ runs a job by hand (`daily-close`, `crypto-refresh`, `pool-minute`, `weekly`, `b
 ## 3. Vercel (dashboard)
 
 1. Import the GitHub repository in Vercel and set **Root Directory** to `web`.
-2. Environment variables (Production): `DATABASE_URL_READONLY` (the Neon string with the `dashboard_ro` user and its password) and `COINGECKO_API_KEY` (server only; never `NEXT_PUBLIC_`).
-3. Create the role once against Neon: `DATABASE_URL="$NEON_DATABASE_URL" DATABASE_URL_READONLY=<that string> uv run datrisk grant-readonly`.
+2. Environment variables (Production): `DATABASE_URL_READONLY` = the value of `NEON_DATABASE_URL_READONLY` in `.env` (role `dashboard_ro`, pooled host) and `COINGECKO_API_KEY` (server only; never `NEXT_PUBLIC_`). Connecting the Neon database to the project also injects an owner `DATABASE_URL`; the dashboard does not use it.
+3. The role already exists if you followed step 1.5; re-running `grant-readonly` only refreshes its grants.
 4. Deploy. Pages are prerendered at build time and revalidated every 5 minutes, so the build needs the database to be reachable.
 
 ## 4. Optional: GCP VM for the 60-second collector
