@@ -3,6 +3,9 @@
 uv run datrisk migrate [--dry-run]
 uv run datrisk load-companies
 uv run datrisk check-config
+uv run datrisk ingest [--backfill] [--only treasury,market,onchain,sec,equities,lst] [--no-etl]
+uv run datrisk etl [--run-id RUN_ID]
+uv run datrisk report
 """
 
 from __future__ import annotations
@@ -13,14 +16,14 @@ import sys
 from datrisk import companies, migrate, settings
 
 
-def _connect(autocommit: bool):
+def _connect(autocommit: bool = True):
     import psycopg
 
     return psycopg.connect(settings.database_url(), autocommit=autocommit)
 
 
 def cmd_migrate(args: argparse.Namespace) -> int:
-    with _connect(autocommit=True) as conn:
+    with _connect() as conn:
         versions = migrate.migrate(conn, settings.MIGRATIONS_DIR, dry_run=args.dry_run)
     verb = "pending" if args.dry_run else "applied"
     print(f"{verb}: {', '.join(versions) if versions else 'none (up to date)'}")
@@ -29,7 +32,7 @@ def cmd_migrate(args: argparse.Namespace) -> int:
 
 def cmd_load_companies(args: argparse.Namespace) -> int:
     rows = companies.load_config(settings.COMPANIES_YAML)
-    with _connect(autocommit=True) as conn:
+    with _connect() as conn:
         counts = companies.upsert(conn, rows)
     print(
         f"upserted {counts['companies']} companies, {counts['manual_balance_sheet']} manual balance-sheet rows"
@@ -38,24 +41,106 @@ def cmd_load_companies(args: argparse.Namespace) -> int:
 
 
 def cmd_check_config(args: argparse.Namespace) -> int:
+    from datrisk import ingest
+
     rows = companies.load_config(settings.COMPANIES_YAML)
+    pools = ingest.load_pools(settings.POOLS_YAML)
     migrations = migrate.discover(settings.MIGRATIONS_DIR)
-    print(f"companies.yaml: {len(rows)} companies OK; migrations: {[m.path.name for m in migrations]}")
+    print(
+        f"companies.yaml: {len(rows)} companies OK; pools.yaml: {len(pools)} pools OK; "
+        f"migrations: {[m.path.name for m in migrations]}"
+    )
     return 0
 
 
+def cmd_ingest(args: argparse.Namespace) -> int:
+    from datrisk import etl, ingest
+    from datrisk.runs import Run
+    from datrisk.sources import CoinGecko, Sec, SolanaRpc, Yahoo
+
+    groups = [g for g in (args.only.split(",") if args.only else ingest.GROUPS) if g]
+    unknown = set(groups) - set(ingest.GROUPS)
+    if unknown:
+        raise SystemExit(f"unknown groups: {sorted(unknown)}; choose from {list(ingest.GROUPS)}")
+    rows = companies.load_config(settings.COMPANIES_YAML)
+    pools = ingest.load_pools(settings.POOLS_YAML)
+    with _connect() as conn:
+        companies.upsert(conn, rows)  # FK targets for treasury rows
+        with Run(conn, "backfill" if args.backfill else "ingest") as run:
+            cg = (
+                CoinGecko(run, *settings.coingecko())
+                if {"treasury", "market", "onchain"} & set(groups)
+                else None
+            )
+            jobs = {
+                "treasury": lambda: ingest.treasury(cg, rows, args.backfill),
+                "market": lambda: ingest.market(cg, args.backfill),
+                "onchain": lambda: ingest.onchain(cg, conn, pools, args.backfill),
+                "sec": lambda: ingest.sec(Sec(run, settings.sec_user_agent()), rows),
+                "equities": lambda: ingest.equities(Yahoo(run), rows, args.backfill),
+                "lst": lambda: ingest.lst(SolanaRpc(run, settings.solana_rpc_url()), rows),
+            }
+            for g in groups:
+                before = run.request_no
+                try:
+                    jobs[g]()
+                except Exception as e:  # noqa: BLE001 - one source failing must not block the others
+                    run.errors.append(f"{g}: {type(e).__name__}: {e}")
+                    print(f"[{g}] ERROR {type(e).__name__}: {e}", file=sys.stderr)
+                print(f"[{g}] {run.request_no - before} requests", flush=True)
+        print(f"run {run.run_id}: {run.request_no} requests, {run.failed} failed")
+        if not args.no_etl:
+            _print_counts(etl.run_etl(conn, run.run_id))
+    return 0 if not run.failed and not run.errors else 1
+
+
+def cmd_etl(args: argparse.Namespace) -> int:
+    from datrisk import etl
+
+    with _connect() as conn:
+        _print_counts(etl.run_etl(conn, args.run_id))
+    return 0
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    from datrisk import report
+
+    with _connect() as conn:
+        print(report.render(conn))
+    return 0
+
+
+def _print_counts(counts: dict[str, int]) -> None:
+    print("etl: " + ", ".join(f"{k}={v:,}" for k, v in counts.items()))
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="datrisk", description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser(prog="datrisk", description="SOL treasury risk tracker pipeline")
     sub = parser.add_subparsers(dest="command", required=True)
+
     p = sub.add_parser("migrate", help="apply pending SQL migrations in db/migrations")
     p.add_argument("--dry-run", action="store_true", help="list pending migrations without applying them")
     p.set_defaults(func=cmd_migrate)
+
     sub.add_parser("load-companies", help="load config/companies.yaml into core tables").set_defaults(
         func=cmd_load_companies
     )
-    sub.add_parser("check-config", help="validate companies.yaml and migration files (no DB)").set_defaults(
+    sub.add_parser("check-config", help="validate config files and migrations (no DB)").set_defaults(
         func=cmd_check_config
     )
+
+    p = sub.add_parser("ingest", help="fetch sources into raw.responses, then run ETL for that run")
+    p.add_argument("--backfill", action="store_true", help="fetch full history instead of recent windows")
+    p.add_argument("--only", default="", help="comma list: treasury,market,onchain,sec,equities,lst")
+    p.add_argument("--no-etl", action="store_true", help="skip ETL after fetching")
+    p.set_defaults(func=cmd_ingest)
+
+    p = sub.add_parser("etl", help="rebuild core rows from stored raw payloads")
+    p.add_argument("--run-id", help="only this run (default: every run, oldest first)")
+    p.set_defaults(func=cmd_etl)
+
+    sub.add_parser("report", help="row counts and time ranges of core tables").set_defaults(func=cmd_report)
+
     args = parser.parse_args(argv)
     return args.func(args)
 

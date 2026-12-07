@@ -13,6 +13,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS_DIR = ROOT / "db" / "migrations"
 COMPANIES_YAML = ROOT / "config" / "companies.yaml"
+POOLS_YAML = ROOT / "config" / "pools.yaml"
+PLACEHOLDER_SEC_USER_AGENT = "your-app-name your-contact@example.com"
 
 
 def load_dotenv(path: Path = ROOT / ".env") -> None:
@@ -27,9 +29,34 @@ def load_dotenv(path: Path = ROOT / ".env") -> None:
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
-def database_url() -> str:
+def _required(name: str) -> str:
     load_dotenv()
-    url = os.environ.get("DATABASE_URL", "").strip()
-    if not url:
-        raise SystemExit("DATABASE_URL is not set (environment or .env).")
-    return url
+    value = os.environ.get(name, "").strip()
+    if not value:
+        raise SystemExit(f"{name} is not set (environment or .env).")
+    return value
+
+
+def database_url() -> str:
+    return _required("DATABASE_URL")
+
+
+def coingecko() -> tuple[str, str]:
+    """(api_key, plan). plan is pro (Analyst key) or demo."""
+    key = _required("COINGECKO_API_KEY")
+    plan = os.environ.get("COINGECKO_PLAN", "pro").strip().lower()
+    if plan not in ("pro", "demo"):
+        raise SystemExit("COINGECKO_PLAN must be pro or demo.")
+    return key, plan
+
+
+def sec_user_agent() -> str:
+    ua = _required("SEC_USER_AGENT")
+    if ua == PLACEHOLDER_SEC_USER_AGENT or "@" not in ua:
+        raise SystemExit("SEC_USER_AGENT needs a contact email (SEC policy); set it in .env.")
+    return ua
+
+
+def solana_rpc_url() -> str:
+    load_dotenv()
+    return os.environ.get("SOLANA_RPC_URL", "").strip() or "https://api.mainnet-beta.solana.com"

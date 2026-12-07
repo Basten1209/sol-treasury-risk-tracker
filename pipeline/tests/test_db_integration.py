@@ -68,3 +68,57 @@ def test_load_companies_upserts(conn):
     assert fwdi == 105_000_000
     row = conn.execute("SELECT config->>'pivot_date' FROM core.companies WHERE ticker = 'DFDV'").fetchone()
     assert row[0] == "2025-04-08"
+
+
+def _tx(date_ms, net, balance, url=""):
+    return {"date": date_ms, "source_url": url, "coin_id": "solana", "type": "buy", "holding_net_change": net,
+            "transaction_value_usd": 0.0, "holding_balance": balance, "average_entry_value_usd": 0.0}  # fmt: skip
+
+
+def test_raw_to_core_etl(conn):
+    from datrisk import etl
+    from datrisk.runs import Run, utcnow
+
+    migrate.migrate(conn, settings.MIGRATIONS_DIR)
+    companies.upsert(conn, companies.load_config(settings.COMPANIES_YAML))
+    day = 86_400_000
+    t0 = 1_756_944_000_000  # 2025-09-04
+    txs = {
+        "transactions": [
+            _tx(t0, 100.0, 100.0, "https://www.globenewswire.com/news-release/2025/09/05/1/0/en/a.html"),
+            _tx(t0 + 7 * day, 50.0, 160.0),  # 10 more than the net change: unattributed
+            _tx(t0 + 30 * day, 5.0, 165.0),  # no filing within 14 days: fixed lag
+        ]
+    }
+    submissions = {
+        "filings": {"recent": {"form": ["8-K", "10-Q"], "filingDate": ["2025-09-12", "2025-09-12"]}}
+    }
+    spot = {"solana": {"usd": 61.25, "last_updated_at": 1796604235}}
+    now = utcnow()
+    with Run(conn, "test") as run:
+        run.record("coingecko", "/public_treasury/defi-dev/transaction_history", {"page": 1}, 200, txs, now)
+        run.record("sec", "data.sec.gov/submissions/CIK0001805526.json", {}, 200, submissions, now)
+        run.record("coingecko", "/simple/price", {}, 200, spot, now)
+        run.record("coingecko", "/simple/price", {}, 200, spot, now)  # same payload: one raw row
+        run.record("coingecko", "/global", {}, 500, None, now, error="HTTP 500")
+    assert (
+        conn.execute("SELECT status FROM ops.runs WHERE run_id = %s", (run.run_id,)).fetchone()[0]
+        == "partial"
+    )
+    assert conn.execute("SELECT count(*) FROM raw.responses").fetchone()[0] == 3
+
+    counts = etl.run_etl(conn, run.run_id)
+    assert counts["core.treasury_transactions"] == 3
+    assert counts["raw_only"] == 1  # submissions
+    rows = conn.execute(
+        """SELECT tx_date, unattributed_change, announced_date, announced_date_source
+           FROM core.treasury_transactions ORDER BY tx_date"""
+    ).fetchall()
+    assert [r[3] for r in rows] == ["source_url", "sec_filing", "fixed_lag"]
+    assert str(rows[0][2]) == "2025-09-05" and str(rows[1][2]) == "2025-09-12"
+    assert [float(r[1]) for r in rows] == [0.0, 10.0, 0.0]
+    assert conn.execute("SELECT count(*) FROM core.coin_prices WHERE series = 'spot'").fetchone()[0] == 1
+
+    again = etl.run_etl(conn)  # replaying every run changes nothing
+    assert again["core.treasury_transactions"] == 3
+    assert conn.execute("SELECT count(*) FROM core.treasury_transactions").fetchone()[0] == 3

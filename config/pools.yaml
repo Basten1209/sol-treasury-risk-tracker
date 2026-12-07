@@ -1,0 +1,28 @@
+# Solana DEX pools whose OHLCV is collected from the CoinGecko onchain
+# (GeckoTerminal) endpoints. Verified on 2026-12-07.
+#
+#   token_mint      token priced in USD (the `token` query parameter)
+#   timeframes      second | minute | hour | day
+#   backfill_hours  how far back `datrisk ingest --backfill` fills; incremental
+#                   runs fetch from the last stored candle (with a small overlap)
+#                   but never further back than this
+#
+# One request returns at most 1000 candles; older pages use before_timestamp.
+
+pools:
+  - name: SOL/USDC (Orca)
+    network: solana
+    address: Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE   # reserve $14.3M on 2026-12-07
+    token_mint: So11111111111111111111111111111111111111112
+    timeframes:
+      minute: {backfill_hours: 168}
+      second: {backfill_hours: 1}
+
+  - name: DFDVx/SOL (Orca)
+    network: solana
+    address: BtTEuKWDnujPVUmYe9uhcp7sH9fq1H4enYnDbWdompX6   # largest DFDVx pool, created 2025-07-07
+    token_mint: Xs2yquAgsHByNzx68WJC55WHjHBvG9JsMB7CWjTLyPy
+    timeframes:
+      minute: {backfill_hours: 168}
+      hour: {backfill_hours: 4320}
+      day: {backfill_hours: 13200}

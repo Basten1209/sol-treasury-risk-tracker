@@ -1,0 +1,242 @@
+"""Parsers on synthetic payloads shaped like the measured responses (docs/coingecko-api-catalog.md)."""
+
+import base64
+import datetime as dt
+import struct
+from typing import ClassVar
+
+from datrisk import etl
+from datrisk.raw import raw_id
+
+UTC = dt.UTC
+FETCHED = dt.datetime(2026, 12, 7, 1, 0, tzinfo=UTC)
+
+
+class Ctx:
+    entities: ClassVar = {"defi-dev"}
+    by_cik: ClassVar = {
+        "0001805526": {
+            "ticker": "DFDV",
+            "balance_sheet": {
+                "taxonomy": "us-gaap",
+                "currency": "USD",
+                "debt_tags": ["ConvertibleDebtNoncurrent"],
+                "preferred_tags": ["Pref"],
+                "cash_tags": ["Cash"],
+            },
+        }
+    }
+
+
+def req(source, endpoint, payload, params=None):
+    return etl.Request(source, endpoint, params or {}, payload, FETCHED, "rid")
+
+
+def test_helpers():
+    assert etl.nz(0) is None and etl.nz(0.0) is None and etl.nz("") is None and etl.nz(5) == 5
+    assert etl.url_date(
+        "https://www.globenewswire.com/news-release/2026/11/02/3393117/0/en/x.html"
+    ) == dt.date(2026, 11, 2)
+    assert etl.url_date("https://defidevcorp.com/?tab=Purchases") is None
+    assert etl.add_weekdays(dt.date(2026, 12, 4), 1) == dt.date(2026, 12, 7)  # Friday -> Monday
+    assert etl.add_weekdays(dt.date(2026, 12, 7), 10) == dt.date(2026, 12, 21)
+
+
+def test_raw_id_ignores_key_order():
+    assert raw_id("s", "/e", {"a": 1, "b": 2}, {"x": 1}) == raw_id("s", "/e", {"b": 2, "a": 1}, {"x": 1})
+    assert raw_id("s", "/e", {}, {"x": 1}) != raw_id("s", "/e", {}, {"x": 2})
+
+
+def test_transactions_zero_values_become_null_and_url_dates_parse():
+    payload = {
+        "transactions": [
+            {
+                "date": 1793577600000,
+                "source_url": "https://www.globenewswire.com/news-release/2026/11/02/1/0/en/a.html",
+                "coin_id": "solana",
+                "type": "buy",
+                "holding_net_change": 5336.0,
+                "transaction_value_usd": 0.0,
+                "holding_balance": 2600948.0,
+                "average_entry_value_usd": 0.0,
+            },
+            {
+                "date": 1744070400000,
+                "source_url": "",
+                "coin_id": "solana",
+                "type": "buy",
+                "holding_net_change": 2858.0,
+                "transaction_value_usd": 300775.92,
+                "holding_balance": 2858.0,
+                "average_entry_value_usd": 105.24,
+            },
+        ]
+    }
+    r = req("coingecko", "/public_treasury/defi-dev/transaction_history", payload)
+    rows = etl.parse(r, Ctx)["core.treasury_transactions"]
+    assert rows[0]["tx_date"] == dt.date(2026, 11, 2)
+    assert rows[0]["value_usd"] is None and rows[0]["avg_entry_usd"] is None
+    assert (
+        rows[0]["announced_date"] == dt.date(2026, 11, 2) and rows[0]["announced_date_source"] == "source_url"
+    )
+    assert rows[1]["source_url"] is None and rows[1]["announced_date"] is None
+    assert rows[1]["avg_entry_usd"] == 105.24
+
+
+def test_unknown_entity_is_skipped():
+    r = req("coingecko", "/public_treasury/someone-else/transaction_history", {"transactions": []})
+    assert etl.parse(r, Ctx) == {}
+
+
+def test_entity_snapshot_keeps_zero_amount_but_nulls_missing_m_nav():
+    payload = {
+        "m_nav": None,
+        "total_asset_value_per_share_usd": 4.86,
+        "holdings": [
+            {"coin_id": "solana", "amount": 0.0, "amount_per_share": 0.0, "average_entry_value_usd": None,
+             "current_value_usd": 0.0, "unrealized_pnl": -1.0}
+        ],
+    }  # fmt: skip
+    row = etl.parse(req("coingecko", "/public_treasury/defi-dev", payload), Ctx)["core.treasury_snapshots"][0]
+    assert row["amount"] == 0 and row["amount_per_share"] is None and row["cg_m_nav"] is None
+    assert row["fetched_at"] == FETCHED
+
+
+def test_market_chart_series_and_zero_market_cap():
+    payload = {
+        "prices": [[1796515200000, 56.57], [1796601600000, 60.0]],
+        "market_caps": [[1796515200000, 0], [1796601600000, 3.6e10]],
+        "total_volumes": [[1796515200000, 1.0e9], [1796601600000, 2.0e9]],
+    }
+    rows = etl.parse(
+        req("coingecko", "/coins/solana/market_chart/range", payload, {"interval": "daily"}), Ctx
+    )["core.coin_prices"]
+    assert [r["series"] for r in rows] == ["daily", "daily"]
+    assert rows[0]["market_cap_usd"] is None and rows[1]["market_cap_usd"] == 3.6e10
+    recent = etl.parse(req("coingecko", "/coins/solana/market_chart", payload, {"days": 1}), Ctx)
+    assert recent["core.coin_prices"][0]["series"] == "5m"
+
+
+def test_simple_price_uses_provider_timestamp():
+    payload = {
+        "solana": {
+            "usd": 61.25,
+            "usd_market_cap": 3.6e10,
+            "usd_24h_vol": 4.4e9,
+            "last_updated_at": 1796604235,
+        }
+    }
+    row = etl.parse(req("coingecko", "/simple/price", payload), Ctx)["core.coin_prices"][0]
+    assert row["series"] == "spot" and row["source_ts"] == dt.datetime.fromtimestamp(1796604235, UTC)
+
+
+def test_ohlc_day_is_one_day_before_the_close_timestamp():
+    payload = [[1796515200000, 57.54, 58.03, 53.21, 56.57]]  # 2026-12-06 00:00 UTC close
+    row = etl.parse(req("coingecko", "/coins/solana/ohlc/range", payload, {"interval": "daily"}), Ctx)[
+        "core.coin_ohlc_daily"
+    ][0]
+    assert row["day"] == dt.date(2026, 12, 5) and row["close"] == 56.57
+
+
+def test_onchain_ohlcv_uses_token_param():
+    payload = {"data": {"attributes": {"ohlcv_list": [[1796594400, 2.1, 2.2, 2.0, 2.15, 16.2]]}}}
+    rows = etl.parse(
+        req("coingecko", "/onchain/networks/solana/pools/POOL1/ohlcv/minute", payload, {"token": "MINT1"}),
+        Ctx,
+    )["core.onchain_ohlcv"]
+    assert rows[0]["pool_address"] == "POOL1" and rows[0]["token_mint"] == "MINT1"
+    assert rows[0]["timeframe"] == "minute" and rows[0]["ts"] == dt.datetime.fromtimestamp(1796594400, UTC)
+
+
+def test_global_snapshot():
+    payload = {"data": {"total_market_cap": {"usd": 1.7e12}, "market_cap_percentage": {"btc": 53.6, "sol": 2.1},
+                        "fear_and_greed_index": {"value": 15, "sentiment": "extreme_fear"}}}  # fmt: skip
+    row = etl.parse(req("coingecko", "/global", payload), Ctx)["core.market_snapshots"][0]
+    assert row["fear_greed_value"] == 15 and row["sol_dominance"] == 2.1
+
+
+def test_companyfacts_sums_tags_and_uses_first_filing():
+    fact = lambda end, val, filed, form="10-Q": {
+        "end": end,
+        "val": val,
+        "filed": filed,
+        "form": form,
+        "accn": "0001-26-1",
+    }
+    payload = {
+        "facts": {
+            "us-gaap": {
+                "ConvertibleDebtNoncurrent": {"units": {"USD": [fact("2026-09-30", 121e6, "2026-11-12"),
+                                                                fact("2026-09-30", 120e6, "2027-03-01", "10-K")]}},
+                "Pref": {"units": {"USD": [fact("2026-09-30", 11.32e6, "2026-11-12")]}},
+                "Cash": {"units": {"USD": [fact("2026-09-30", 11.24e6, "2026-11-12"),
+                                           {"start": "2026-01-01", **fact("2026-09-30", 9, "2026-11-12")}]}},
+            },
+            "dei": {"EntityCommonStockSharesOutstanding": {"units": {"shares": [fact("2026-11-12", 40.05e6, "2026-11-12")]}}},
+        }
+    }  # fmt: skip
+    rows = etl.parse(req("sec", "data.sec.gov/api/xbrl/companyfacts/CIK0001805526.json", payload), Ctx)
+    bs = rows["core.balance_sheet"][0]
+    assert bs["ticker"] == "DFDV" and bs["as_of"] == dt.date(2026, 9, 30)
+    assert bs["debt_total"] == 121e6 and bs["debt_convertible"] == 121e6  # first filing wins
+    assert bs["preferred"] == 11.32e6 and bs["cash"] == 11.24e6  # duration fact ignored
+    assert bs["filed_at"] == dt.date(2026, 11, 12)
+    assert rows["core.shares_outstanding"][0]["shares"] == 40.05e6
+
+
+def test_stake_pool_decode_and_rows():
+    data = bytearray(611)
+    data[0] = 1
+    data[162:194] = bytes(range(1, 33))
+    struct.pack_into("<QQQ", data, 258, 2_178_933_791_200_000, 1_961_215_147_000_000, 1107)
+    b64 = base64.b64encode(bytes(data)).decode()
+    pool = etl.decode_stake_pool(b64)
+    assert pool["pool_mint"] == etl.b58encode(bytes(range(1, 33)))
+    assert pool["last_update_epoch"] == 1107
+    payload = {
+        "context": {"slot": 478370096},
+        "value": [{"owner": "SP12tWFxD9oJsVWNavTTBZvMbA6gkAmxtVgxdqvyvhY", "data": [b64, "base64"]},
+                  {"owner": "SomeOtherProgram1111111111111111111111111111", "data": [b64, "base64"]}],
+    }  # fmt: skip
+    params = {"params": [["POOL_A", "POOL_B"], {"encoding": "base64"}]}
+    rows = etl.parse(req("solana_rpc", "getMultipleAccounts", payload, params), Ctx)[
+        "core.lst_exchange_rates"
+    ]
+    assert len(rows) == 1 and rows[0]["stake_pool"] == "POOL_A" and rows[0]["slot"] == 478370096
+    parsed = etl.parse(
+        req("solana_rpc", "getMultipleAccounts", payload, {"params": [["X"], {"encoding": "jsonParsed"}]}),
+        Ctx,
+    )
+    assert parsed == {}
+
+
+def test_unhandled_endpoints_are_raw_only():
+    assert etl.parse(req("coingecko", "/entities/list", []), Ctx) is None
+    assert etl.parse(req("sec", "data.sec.gov/submissions/CIK0001805526.json", {}), Ctx) is None
+
+
+def test_yf_history_undoes_later_splits():
+    payload = [  # provider rows, already adjusted for both later reverse splits
+        {"date": "2025-04-07", "open": 29000.0, "high": 30000.0, "low": 28000.0, "close": 29400.0,
+         "adj_close": 29400.0, "volume": 10.0, "stock_splits": 0.0},
+        {"date": "2026-03-10", "open": 420.0, "high": 430.0, "low": 410.0, "close": 421.35,
+         "adj_close": 421.35, "volume": 100.0, "stock_splits": 0.02},
+        {"date": "2026-06-08", "open": 36.0, "high": 37.0, "low": 35.0, "close": 36.45,
+         "adj_close": 36.45, "volume": 1000.0, "stock_splits": 0.1},
+        {"date": "2026-12-04", "open": 0.6, "high": 0.6, "low": 0.58, "close": 0.59,
+         "adj_close": 0.59, "volume": 5000.0, "stock_splits": 0.0},
+    ]  # fmt: skip
+    rows = etl.parse(req("yfinance", "history", payload, {"ticker": "KIDZ"}), Ctx)["core.equity_prices_daily"]
+    by_date = {str(r["session_date"]): r for r in rows}
+    assert by_date["2026-12-04"]["close"] == 0.59 and by_date["2026-12-04"]["split_ratio"] == 1.0
+    assert abs(by_date["2026-06-08"]["close"] - 36.45) < 1e-9  # split day is already post-split
+    assert abs(by_date["2026-03-10"]["close"] - 42.135) < 1e-9  # one later split (x0.1)
+    assert abs(by_date["2025-04-07"]["close"] - 29400 * 0.02 * 0.1) < 1e-9  # as traded: $58.80
+    assert abs(by_date["2025-04-07"]["volume"] - 10 / (0.02 * 0.1)) < 1e-6
+    assert by_date["2026-03-10"]["split_ratio"] == 0.02
+    # split-safe return across the 2026-06-08 split day equals the provider-adjusted return
+    import math
+
+    adj = math.log(36.45 / 421.35)
+    traded = math.log(by_date["2026-06-08"]["close"] * 0.1 / by_date["2026-03-10"]["close"])
+    assert abs(adj - traded) < 1e-12
