@@ -58,6 +58,22 @@ class Sec:
         return payload
 
 
+class DefiLlama:
+    """DefiLlama public API (no key): chain-level daily series for Solana network activity."""
+
+    def __init__(self, run: Run, per_second: float = 1.0):
+        self.run = run
+        self.http = HttpClient(per_second, headers={"Accept": "application/json"})
+
+    def get(self, path: str, params: dict[str, Any] | None = None) -> Any | None:
+        """`path` is host + path, e.g. api.llama.fi/v2/historicalChainTvl/Solana."""
+        fetched_at = utcnow()
+        r = self.http.request("GET", f"https://{path}", params)
+        payload = r.json() if r.status == 200 else None
+        self.run.record("defillama", path, params or {}, r.status, payload, fetched_at, r.elapsed_ms, r.error)
+        return payload
+
+
 class SolanaRpc:
     """Solana JSON-RPC. The public endpoint allows about 10 requests/second per IP."""
 

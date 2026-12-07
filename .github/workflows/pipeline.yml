@@ -7,7 +7,7 @@ name: pipeline
 
 on:
   schedule:
-    - cron: "30 22 * * 1-5"  # daily-close: after the US close (21:00 UTC in winter, 20:00 in summer)
+    - cron: "30 22 * * 1-5"  # daily-close: after the US close (21:00 UTC in winter, 20:00 in summer), incl. Solana activity
     - cron: "15 1,13 * * *"  # crypto-refresh: treasury, SOL (incl. last 24h at 5 min), onchain, LST
     - cron: "7 * * * *"      # pool-minute: DEX candles since the last stored one
     - cron: "0 3 * * 0"      # weekly: SEC filings, share history, backup
@@ -64,7 +64,7 @@ jobs:
       - name: daily-close
         if: steps.pick.outputs.job == 'daily-close'
         run: |
-          uv run datrisk ingest --only treasury,market,equities,lst || echo "::warning::ingest was partial; building with what was collected"
+          uv run datrisk ingest --only treasury,market,equities,lst,chain || echo "::warning::ingest was partial; building with what was collected"
           uv run datrisk build
           uv sync --frozen --no-dev --extra ml
           uv run datrisk forecast   # LightGBM and Chronos-2 run in separate processes
@@ -80,7 +80,7 @@ jobs:
       - name: weekly
         if: steps.pick.outputs.job == 'weekly'
         run: |
-          uv run datrisk ingest --only sec,equities || echo "::warning::ingest was partial; building with what was collected"
+          uv run datrisk ingest --only sec,equities,chain || echo "::warning::ingest was partial; building with what was collected"
           uv run datrisk build
           uv sync --frozen --no-dev --extra ml
           uv run datrisk backtest

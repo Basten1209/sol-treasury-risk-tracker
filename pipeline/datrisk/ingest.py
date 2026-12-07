@@ -17,9 +17,9 @@ import psycopg
 import yaml
 
 from datrisk.runs import utcnow
-from datrisk.sources import CoinGecko, Sec, SolanaRpc, Yahoo
+from datrisk.sources import CoinGecko, DefiLlama, Sec, SolanaRpc, Yahoo
 
-GROUPS = ("treasury", "market", "onchain", "sec", "equities", "lst")
+GROUPS = ("treasury", "market", "onchain", "sec", "equities", "lst", "chain")
 
 HOURLY_START = dt.datetime(2024, 1, 1, tzinfo=dt.UTC)  # STKE pivot is 2024-06
 DAILY_START = dt.datetime(2020, 1, 1, tzinfo=dt.UTC)
@@ -174,3 +174,25 @@ def lst(rpc: SolanaRpc, companies: list[dict]) -> None:
     rpc.call("getMultipleAccounts", [[p for p, _ in pools], {"encoding": "base64"}])
     # Mint accounts, to cross-check pool_token_supply against the mint supply.
     rpc.call("getMultipleAccounts", [[m for _, m in pools], {"encoding": "jsonParsed"}])
+
+
+# ------------------------------------------------------- Solana network activity
+
+# DefiLlama daily series for the Solana chain. Each call returns the full history, so the
+# same four requests serve the backfill and the daily refresh (docs/analysis-plan.md, I).
+# Not used: /overview/active-users/solana, whose coverage changed on 2026-08-23 (daily
+# values jump from under 70,000 to over 1.3 million), so it is not one time series.
+CHAIN_SERIES = (
+    (
+        "api.llama.fi/overview/dexs/solana",
+        {"excludeTotalDataChart": "false", "excludeTotalDataChartBreakdown": "true"},
+    ),
+    ("api.llama.fi/summary/fees/solana", {"dataType": "dailyFees"}),
+    ("stablecoins.llama.fi/stablecoincharts/Solana", {}),
+    ("api.llama.fi/v2/historicalChainTvl/Solana", {}),
+)
+
+
+def chain(client: DefiLlama) -> None:
+    for path, params in CHAIN_SERIES:
+        client.get(path, params)

@@ -531,6 +531,49 @@ def parse_stake_pools(req: Request, m: re.Match, ctx: Context) -> Rows:
     return {"core.lst_exchange_rates": rows}
 
 
+# ----------------------------------------------------------- DefiLlama
+
+
+def _chain_rows(chain: str, metric: str, points: list[tuple[Any, Any]], req: Request) -> Rows:
+    """Daily (UTC) values; the day still in progress at fetch time is dropped."""
+    today = req.fetched_at.astimezone(dt.UTC).date()
+    rows = []
+    for ts, value in points:
+        day = from_s(float(ts)).date()
+        if day >= today or value is None:
+            continue
+        rows.append(
+            {
+                "chain": chain.lower(),
+                "metric": metric,
+                "day": day,
+                "value": float(value),
+                "available_at": dt.datetime.combine(day + dt.timedelta(days=1), dt.time(), dt.UTC),
+                "raw_id": req.raw_id,
+            }
+        )
+    return {"core.chain_metrics_daily": rows}
+
+
+def parse_llama_chart(metric: str) -> Callable[[Request, re.Match, Context], Rows]:
+    """Endpoints that return {"totalDataChart": [[unix seconds, value], ...]}."""
+
+    def parse(req: Request, m: re.Match, ctx: Context) -> Rows:
+        return _chain_rows(m["chain"], metric, req.payload.get("totalDataChart") or [], req)
+
+    return parse
+
+
+def parse_llama_tvl(req: Request, m: re.Match, ctx: Context) -> Rows:
+    return _chain_rows(m["chain"], "tvl_usd", [(p["date"], p.get("tvl")) for p in req.payload], req)
+
+
+def parse_llama_stablecoins(req: Request, m: re.Match, ctx: Context) -> Rows:
+    """Sum over pegs (USD, EUR, ...) of the circulating supply valued in USD."""
+    points = [(p["date"], sum((p.get("totalCirculatingUSD") or {}).values()) or None) for p in req.payload]
+    return _chain_rows(m["chain"], "stablecoins_usd", points, req)
+
+
 # --------------------------------------------------------------- dispatch
 
 Parser = Callable[[Request, re.Match, Context], Rows]
@@ -563,6 +606,22 @@ HANDLERS: list[tuple[str, re.Pattern, Parser]] = [
     ("yfinance", re.compile(r"^info$"), parse_yf_info),
     ("yfinance", re.compile(r"^shares_history$"), parse_yf_shares_history),
     ("solana_rpc", re.compile(r"^getMultipleAccounts$"), parse_stake_pools),
+    (
+        "defillama",
+        re.compile(r"^api\.llama\.fi/overview/dexs/(?P<chain>\w+)$"),
+        parse_llama_chart("dex_volume_usd"),
+    ),
+    (
+        "defillama",
+        re.compile(r"^api\.llama\.fi/summary/fees/(?P<chain>\w+)$"),
+        parse_llama_chart("chain_fees_usd"),
+    ),
+    (
+        "defillama",
+        re.compile(r"^stablecoins\.llama\.fi/stablecoincharts/(?P<chain>\w+)$"),
+        parse_llama_stablecoins,
+    ),
+    ("defillama", re.compile(r"^api\.llama\.fi/v2/historicalChainTvl/(?P<chain>\w+)$"), parse_llama_tvl),
 ]
 
 CONFLICT_KEYS = {
@@ -578,6 +637,7 @@ CONFLICT_KEYS = {
     "core.onchain_ohlcv": ("network", "pool_address", "token_mint", "timeframe", "ts"),
     "core.market_snapshots": ("fetched_at",),
     "core.lst_exchange_rates": ("lst_mint", "slot"),
+    "core.chain_metrics_daily": ("chain", "metric", "day"),
 }
 # A URL-derived announcement date is never replaced by a NULL from a later payload.
 CUSTOM_SET = {

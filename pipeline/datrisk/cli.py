@@ -62,7 +62,7 @@ def cmd_check_config(args: argparse.Namespace) -> int:
 def cmd_ingest(args: argparse.Namespace) -> int:
     from datrisk import etl, ingest
     from datrisk.runs import Run
-    from datrisk.sources import CoinGecko, Sec, SolanaRpc, Yahoo
+    from datrisk.sources import CoinGecko, DefiLlama, Sec, SolanaRpc, Yahoo
 
     groups = [g for g in (args.only.split(",") if args.only else ingest.GROUPS) if g]
     unknown = set(groups) - set(ingest.GROUPS)
@@ -85,6 +85,7 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                 "sec": lambda: ingest.sec(Sec(run, settings.sec_user_agent()), rows),
                 "equities": lambda: ingest.equities(Yahoo(run), rows, args.backfill),
                 "lst": lambda: ingest.lst(SolanaRpc(run, settings.solana_rpc_url()), rows),
+                "chain": lambda: ingest.chain(DefiLlama(run)),
             }
             for g in groups:
                 before = run.request_no

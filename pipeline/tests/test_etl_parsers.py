@@ -291,3 +291,22 @@ def test_companyfacts_crypto_asset_facts_per_unit_and_first_filing():
     assert cost["value"] == 449.8e6 and cost["filed_at"] == dt.date(2026, 5, 15)  # first filing wins
     assert cost["source"] == "sec" and cost["period_end"] == dt.date(2026, 3, 31)
     assert cost["source_url"].startswith("https://www.sec.gov/Archives/edgar/data/1805526/")
+
+
+def test_defillama_series_drop_the_day_in_progress():
+    day = lambda d: int(dt.datetime(2026, 12, d, tzinfo=UTC).timestamp())
+    chart = {"totalDataChart": [[day(5), 2.2e9], [day(6), 1.9e9], [day(7), 0.5e9]]}  # Dec 7 is today
+    rows = etl.parse(req("defillama", "api.llama.fi/overview/dexs/solana", chart), Ctx)[
+        "core.chain_metrics_daily"
+    ]
+    assert [(r["day"], r["metric"], r["value"]) for r in rows] == [
+        (dt.date(2026, 12, 5), "dex_volume_usd", 2.2e9),
+        (dt.date(2026, 12, 6), "dex_volume_usd", 1.9e9),
+    ]
+    assert rows[0]["chain"] == "solana" and rows[0]["available_at"] == dt.datetime(2026, 12, 6, tzinfo=UTC)
+    stables = [{"date": str(day(6)), "totalCirculatingUSD": {"peggedUSD": 12e9, "peggedEUR": 0.1e9}}]
+    rows = etl.parse(req("defillama", "stablecoins.llama.fi/stablecoincharts/Solana", stables), Ctx)
+    assert rows["core.chain_metrics_daily"][0]["value"] == 12.1e9
+    tvl = [{"date": day(6), "tvl": 4.1e9}]
+    rows = etl.parse(req("defillama", "api.llama.fi/v2/historicalChainTvl/Solana", tvl), Ctx)
+    assert rows["core.chain_metrics_daily"][0]["metric"] == "tvl_usd"

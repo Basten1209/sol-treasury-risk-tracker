@@ -24,6 +24,7 @@ READABLE_CORE = (
     "lst_exchange_rates",
     "market_snapshots",
     "crypto_asset_facts",
+    "chain_metrics_daily",
 )
 
 
