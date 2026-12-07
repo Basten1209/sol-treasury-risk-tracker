@@ -155,3 +155,30 @@ class Yahoo:
             error,
         )
         return payload if status == 200 else None
+
+    def shares_history(self, ticker: str, start: dt.date) -> list[dict] | None:
+        """Share counts by date (Yahoo). Fills the gaps between quarterly SEC cover-page counts."""
+        params = {"ticker": ticker, "start": start.isoformat()}
+        fetched_at = utcnow()
+        try:
+            s = self.yf.Ticker(ticker).get_shares_full(start=start.isoformat())
+            rows: list[dict] = []
+            if s is not None and len(s):
+                s = s[~s.index.duplicated(keep="last")]
+                rows = [
+                    {"date": idx.date().isoformat(), "shares": int(v)} for idx, v in s.items() if v and v > 0
+                ]
+            status, error = (200, None) if rows else (None, "empty share history")
+        except Exception as e:  # noqa: BLE001 - same as history()
+            rows, status, error = None, None, f"{type(e).__name__}: {e}"
+        self.run.record(
+            "yfinance",
+            "shares_history",
+            params,
+            status,
+            rows if status == 200 else None,
+            fetched_at,
+            None,
+            error,
+        )
+        return rows if status == 200 else None

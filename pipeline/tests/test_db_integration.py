@@ -6,6 +6,8 @@ the user may create databases (the local docker compose container works):
     DATRISK_TEST_DATABASE_URL=postgresql://pipeline_rw:change-me@localhost:5432/datrisk uv run pytest
 """
 
+import datetime as dt
+import math
 import os
 import uuid
 
@@ -158,3 +160,75 @@ def test_collector_flushes_spool_in_one_run(conn, db_url, tmp_path):
     ).fetchall()
     assert sorted(statuses) == [("partial", 3), ("succeeded", 1)]
     assert collector.flush(db_url, spool) == 0  # nothing left
+
+
+def test_build_computes_asof_metrics(conn):
+    from datrisk import build, etl
+    from datrisk.runs import Run, utcnow
+
+    migrate.migrate(conn, settings.MIGRATIONS_DIR)
+    companies.upsert(conn, companies.load_config(settings.COMPANIES_YAML))
+    ms = lambda s: int(dt.datetime.fromisoformat(s).timestamp() * 1000)
+    now = utcnow()
+    prices = [
+        {
+            "date": d,
+            "open": c,
+            "high": c,
+            "low": c,
+            "close": c,
+            "adj_close": c,
+            "volume": 1000.0,
+            "stock_splits": 0.0,
+        }
+        for d, c in (("2025-04-08", 10.0), ("2025-04-09", 11.0), ("2025-04-10", 12.0))
+    ]
+    # US close is 20:00 UTC in April (EDT)
+    sol = {"prices": [[ms(f"{d}T19:30:00+00:00"), p] for d, p in (("2025-04-08", 100.0), ("2025-04-09", 110.0),
+                                                                  ("2025-04-10", 120.0))]}  # fmt: skip
+    tx = {"transactions": [{"date": ms("2025-04-07T00:00:00+00:00"), "type": "buy", "coin_id": "solana",
+                            "source_url": "https://www.globenewswire.com/news-release/2025/04/07/1/0/en/a.html",
+                            "holding_net_change": 1e6, "holding_balance": 1e6, "transaction_value_usd": 1e8,
+                            "average_entry_value_usd": 100.0}]}  # fmt: skip
+    fact = lambda v: {
+        "end": "2025-03-31",
+        "val": v,
+        "filed": "2025-04-01",
+        "form": "10-Q",
+        "accn": "0001-25-1",
+    }
+    facts = {"facts": {"us-gaap": {"ConvertibleDebtNoncurrent": {"units": {"USD": [fact(2e6)]}},
+                                   "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents":
+                                       {"units": {"USD": [fact(1e6)]}}}}}  # fmt: skip
+    with Run(conn, "test") as run:
+        run.record("yfinance", "history", {"ticker": "DFDV"}, 200, prices, now)
+        run.record(
+            "yfinance",
+            "shares_history",
+            {"ticker": "DFDV"},
+            200,
+            [{"date": "2025-04-01", "shares": 1000000}],
+            now,
+        )
+        run.record("coingecko", "/coins/solana/market_chart/range", {"interval": "hourly"}, 200, sol, now)
+        run.record("coingecko", "/public_treasury/defi-dev/transaction_history", {}, 200, tx, now)
+        run.record("sec", "data.sec.gov/api/xbrl/companyfacts/CIK0001805526.json", {}, 200, facts, now)
+    etl.run_etl(conn, run.run_id)
+    result = build.build(conn)
+    assert result["status"] == "published", result
+    row = conn.execute(
+        """SELECT close, shares, sol_usclose, holdings, nav, ev, mnav, mnav_mcap, avg_cost, cost_cushion, r_px
+           FROM mart.features_daily WHERE ticker = 'DFDV' AND session_date = '2025-04-10'"""
+    ).fetchone()
+    close, shares, s, h, nav, ev, mnav, mnav_mcap, cost, cushion, r_px = row
+    assert (float(close), float(shares), float(s), float(h)) == (12.0, 1e6, 120.0, 1e6)
+    assert float(nav) == 120e6 and float(ev) == 12e6 + 2e6 - 1e6
+    assert abs(float(mnav) - 13e6 / 120e6) < 1e-12 and abs(float(mnav_mcap) - 0.1) < 1e-12
+    assert float(cost) == 100.0 and abs(float(cushion) - (1 - 100 / 120)) < 1e-12
+    assert abs(r_px - math.log(12 / 11)) < 1e-12
+    # the purchase announced 2025-04-07 is not visible before the next session opens
+    first = conn.execute(
+        "SELECT holdings FROM mart.features_daily WHERE ticker = 'DFDV' AND session_date = '2025-04-08'"
+    ).fetchone()[0]
+    assert float(first) == 1e6
+    assert conn.execute("SELECT status FROM ops.builds").fetchone()[0] == "published"

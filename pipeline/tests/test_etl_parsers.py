@@ -240,3 +240,22 @@ def test_yf_history_undoes_later_splits():
     adj = math.log(36.45 / 421.35)
     traded = math.log(by_date["2026-06-08"]["close"] * 0.1 / by_date["2026-03-10"]["close"])
     assert abs(adj - traded) < 1e-12
+
+
+def test_yf_shares_history_rows():
+    payload = [{"date": "2026-11-18", "shares": 81439393}, {"date": "2026-12-04", "shares": 81439393}]
+    rows = etl.parse(req("yfinance", "shares_history", payload, {"ticker": "FWDI"}), Ctx)[
+        "core.shares_outstanding"
+    ]
+    assert [str(r["as_of"]) for r in rows] == ["2026-11-18", "2026-12-04"]
+    assert all(r["source"] == "yfinance" and r["shares"] == 81439393 for r in rows)
+
+
+def test_companyfacts_missing_tag_counts_as_zero():
+    fact = {"end": "2025-03-31", "val": 5e6, "filed": "2025-05-01", "form": "10-Q", "accn": "0001-25-1"}
+    payload = {"facts": {"us-gaap": {"Cash": {"units": {"USD": [fact]}}}}}  # no debt or preferred facts yet
+    bs = etl.parse(req("sec", "data.sec.gov/api/xbrl/companyfacts/CIK0001805526.json", payload), Ctx)[
+        "core.balance_sheet"
+    ][0]
+    assert bs["debt_total"] == 0 and bs["preferred"] == 0 and bs["cash"] == 5e6
+    assert bs["xbrl_tags"].obj["ConvertibleDebtNoncurrent"] is None

@@ -21,7 +21,7 @@ from datrisk.sources import CoinGecko, Sec, SolanaRpc, Yahoo
 
 GROUPS = ("treasury", "market", "onchain", "sec", "equities", "lst")
 
-HOURLY_START = dt.datetime(2025, 1, 1, tzinfo=dt.UTC)
+HOURLY_START = dt.datetime(2024, 1, 1, tzinfo=dt.UTC)  # STKE pivot is 2024-06
 DAILY_START = dt.datetime(2020, 1, 1, tzinfo=dt.UTC)
 OHLC_START = dt.datetime(2020, 4, 10, tzinfo=dt.UTC)  # first SOL day on CoinGecko
 EQUITY_START = dt.date(2024, 1, 1)  # includes the months before each company's pivot
@@ -158,6 +158,7 @@ def equities(yahoo: Yahoo, companies: list[dict], backfill: bool, today: dt.date
     for c in companies:
         yahoo.history(c["ticker"], start)
         yahoo.info(c["ticker"])
+        yahoo.shares_history(c["ticker"], EQUITY_START if backfill else today - dt.timedelta(days=60))
 
 
 def lst(rpc: SolanaRpc, companies: list[dict]) -> None:

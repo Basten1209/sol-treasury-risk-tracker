@@ -1,0 +1,189 @@
+-- mart.features_daily: one row per company and NYSE session from its pivot date
+-- to the latest equity session (plan 7). Every input is taken as of the session
+-- close: only rows with available_at <= close_utc are visible.
+INSERT INTO mart.features_daily (
+    entity_id, session_date, ticker, close, split_ratio, shares, shares_source, shares_as_of,
+    market_cap, debt, preferred, cash, bs_as_of, ev, holdings, holdings_as_of, sol_usclose, nav,
+    mnav, mnav_mcap, sol_per_share, avg_cost, cost_source, cost_as_of, cost_cushion, unrealized_pct,
+    r_px, r_sol, beta_30, beta_60, beta_90, downside_beta_60, corr_60, vol_ratio_60,
+    dilution_63, accumulation_63, sps_change_63, flags
+)
+WITH eq AS (
+    -- split_index: product of all split ratios up to the session, to rescale share counts
+    SELECT ticker, session_date, close, split_ratio,
+           exp(sum(ln(split_ratio)) OVER (PARTITION BY ticker ORDER BY session_date)) AS split_index
+    FROM core.equity_prices_daily
+),
+base AS (
+    SELECT c.entity_id, c.ticker, s.session_date, s.close_utc, e.close, e.split_ratio
+    FROM core.companies c
+    JOIN mart.sessions s
+      ON s.session_date >= c.pivot_date
+     AND s.session_date <= (SELECT max(session_date) FROM core.equity_prices_daily)
+    LEFT JOIN eq e ON e.ticker = c.ticker AND e.session_date = s.session_date
+),
+asof AS (
+    SELECT b.*,
+           sol.price_usd AS sol_usclose,
+           h.holding_balance AS holdings,
+           h.tx_date AS holdings_as_of,
+           sh.shares AS shares_reported,
+           sh.source AS shares_source,
+           sh.as_of AS shares_as_of,
+           coalesce(si_now.split_index, 1) AS split_index_now,
+           coalesce(si_then.split_index, 1) AS split_index_then,
+           bs.as_of AS bs_as_of,
+           bs.currency AS bs_currency,
+           bs.debt_total + coalesce(mb.debt, 0) AS debt,
+           bs.preferred + coalesce(mb.preferred, 0) AS preferred,
+           bs.cash + coalesce(mb.cash, 0) AS cash,
+           cost.avg_cost,
+           cost.source AS cost_source,
+           cost.as_of AS cost_as_of,
+           cost.coverage AS cost_coverage,
+           bs.missing_tags AS bs_missing_tags,
+           snap.cg_m_nav
+    FROM base b
+    -- SOL at the US close: the latest aggregated price at or before the close, at most 1 hour old (plan 5.5)
+    LEFT JOIN LATERAL (
+        SELECT price_usd FROM core.coin_prices p
+        WHERE p.coin_id = 'solana' AND p.series IN ('hourly', '5m', 'spot')
+          AND p.source_ts <= b.close_utc AND p.source_ts > b.close_utc - interval '1 hour'
+        ORDER BY p.source_ts DESC LIMIT 1
+    ) sol ON true
+    -- holdings: balance after the latest transaction already announced
+    LEFT JOIN LATERAL (
+        SELECT holding_balance, tx_date FROM core.treasury_transactions t
+        WHERE t.entity_id = b.entity_id AND t.coin_id = 'solana' AND t.available_at <= b.close_utc
+        ORDER BY t.tx_date DESC, t.available_at DESC LIMIT 1
+    ) h ON true
+    -- shares: the most recent count from any source; manual > SEC > yfinance on the same date
+    LEFT JOIN LATERAL (
+        SELECT shares, source, as_of FROM (
+            SELECT shares, source, as_of, available_at FROM core.shares_outstanding WHERE ticker = b.ticker
+            UNION ALL
+            SELECT shares, 'manual', as_of, available_at FROM core.manual_shares WHERE ticker = b.ticker
+        ) s
+        WHERE s.available_at <= b.close_utc
+        ORDER BY s.as_of DESC,
+                 CASE s.source WHEN 'manual' THEN 0 WHEN 'sec' THEN 1 WHEN 'yfinance' THEN 2 ELSE 3 END
+        LIMIT 1
+    ) sh ON true
+    LEFT JOIN LATERAL (
+        SELECT split_index FROM eq WHERE eq.ticker = b.ticker AND eq.session_date <= b.session_date
+        ORDER BY eq.session_date DESC LIMIT 1
+    ) si_now ON true
+    LEFT JOIN LATERAL (
+        SELECT split_index FROM eq WHERE eq.ticker = b.ticker AND eq.session_date <= sh.as_of
+        ORDER BY eq.session_date DESC LIMIT 1
+    ) si_then ON true
+    -- balance sheet: latest SEC filing, plus manual items for the same balance-sheet date
+    LEFT JOIN LATERAL (
+        SELECT as_of, currency, debt_total, preferred, cash,
+               (SELECT jsonb_agg(key) FROM jsonb_each(xbrl_tags) WHERE value = 'null'::jsonb) AS missing_tags
+        FROM core.balance_sheet
+        WHERE ticker = b.ticker AND source = 'sec' AND available_at <= b.close_utc
+        ORDER BY as_of DESC LIMIT 1
+    ) bs ON true
+    LEFT JOIN LATERAL (
+        SELECT sum(value) FILTER (WHERE item = 'debt') AS debt,
+               sum(value) FILTER (WHERE item = 'preferred') AS preferred,
+               sum(value) FILTER (WHERE item = 'cash') AS cash
+        FROM core.manual_balance_sheet m
+        WHERE m.ticker = b.ticker AND m.as_of = bs.as_of AND m.available_at <= b.close_utc
+    ) mb ON true
+    -- average cost per SOL: manual (10-Q) > CoinGecko entity figure > weighted average of the
+    -- purchases whose value is known. CoinGecko's per-transaction average_entry_value_usd is
+    -- the price of that purchase, not a running average, so it is not used directly.
+    LEFT JOIN LATERAL (
+        SELECT avg_cost, source, as_of, coverage FROM (
+            SELECT avg_cost_usd AS avg_cost, 'manual' AS source, as_of, 1.0 AS coverage, 0 AS prio
+            FROM core.manual_cost_basis WHERE ticker = b.ticker AND available_at <= b.close_utc
+            UNION ALL
+            SELECT avg_entry_usd, 'coingecko_entity', fetched_at::date, 1.0, 1
+            FROM core.treasury_snapshots
+            WHERE entity_id = b.entity_id AND coin_id = 'solana' AND avg_entry_usd IS NOT NULL
+              AND fetched_at <= b.close_utc
+            UNION ALL
+            SELECT sum(value_usd) / NULLIF(sum(holding_net_change) FILTER (WHERE value_usd IS NOT NULL), 0),
+                   'transactions', max(tx_date),
+                   sum(holding_net_change) FILTER (WHERE value_usd IS NOT NULL) / NULLIF(sum(holding_net_change), 0),
+                   2
+            FROM core.treasury_transactions
+            WHERE entity_id = b.entity_id AND coin_id = 'solana' AND type = 'buy' AND available_at <= b.close_utc
+        ) c
+        WHERE c.avg_cost IS NOT NULL
+        ORDER BY c.prio, c.as_of DESC
+        LIMIT 1
+    ) cost ON true
+    LEFT JOIN LATERAL (
+        SELECT cg_m_nav FROM core.treasury_snapshots
+        WHERE entity_id = b.entity_id AND coin_id = 'solana' AND fetched_at <= b.close_utc
+        ORDER BY fetched_at DESC LIMIT 1
+    ) snap ON true
+),
+lvl AS (
+    SELECT a.*,
+           a.shares_reported * a.split_index_now / a.split_index_then AS shares,
+           a.close * a.shares_reported * a.split_index_now / a.split_index_then AS market_cap,
+           a.holdings * a.sol_usclose AS nav,
+           (a.bs_currency = 'USD' AND a.bs_as_of >= a.session_date - 200) AS bs_usable
+    FROM asof a
+),
+val AS (
+    SELECT l.*,
+           CASE WHEN l.bs_usable THEN l.market_cap + l.debt + l.preferred - l.cash END AS ev,
+           l.holdings / NULLIF(l.shares, 0) AS sps
+    FROM lvl l
+),
+ret AS (
+    SELECT v.*,
+           CASE WHEN v.nav > 0 AND v.ev > 0 THEN v.ev / v.nav END AS mnav_raw,
+           ln(NULLIF(v.close * v.split_ratio, 0)
+              / NULLIF(lag(v.close) OVER (PARTITION BY v.entity_id ORDER BY v.session_date), 0))::float8 AS r_px,
+           ln(NULLIF(v.sol_usclose, 0)
+              / NULLIF(lag(v.sol_usclose) OVER (PARTITION BY v.entity_id ORDER BY v.session_date), 0))::float8 AS r_sol,
+           lag(v.shares, 63) OVER (PARTITION BY v.entity_id ORDER BY v.session_date) AS shares_63,
+           lag(v.holdings, 63) OVER (PARTITION BY v.entity_id ORDER BY v.session_date) AS holdings_63,
+           lag(v.sps, 63) OVER (PARTITION BY v.entity_id ORDER BY v.session_date) AS sps_63
+    FROM val v
+)
+SELECT
+    entity_id, session_date, ticker, close, split_ratio, shares, shares_source, shares_as_of,
+    market_cap, debt, preferred, cash, bs_as_of, ev, holdings, holdings_as_of, sol_usclose, nav,
+    CASE WHEN mnav_raw BETWEEN 0.05 AND 20 THEN mnav_raw END,
+    CASE WHEN nav > 0 THEN market_cap / nav END,
+    sps, avg_cost, cost_source, cost_as_of,
+    -- below half coverage the cost basis is not estimated (plan 13: show N/A)
+    CASE WHEN cost_coverage >= 0.5 THEN 1 - avg_cost / NULLIF(sol_usclose, 0) END,
+    CASE WHEN cost_coverage >= 0.5 THEN sol_usclose / NULLIF(avg_cost, 0) - 1 END,
+    r_px, r_sol,
+    CASE WHEN regr_count(r_px, r_sol) OVER w30 >= 15 THEN regr_slope(r_px, r_sol) OVER w30 END,
+    CASE WHEN regr_count(r_px, r_sol) OVER w60 >= 20 THEN regr_slope(r_px, r_sol) OVER w60 END,
+    CASE WHEN regr_count(r_px, r_sol) OVER w90 >= 30 THEN regr_slope(r_px, r_sol) OVER w90 END,
+    CASE WHEN count(*) FILTER (WHERE r_sol < 0 AND r_px IS NOT NULL) OVER w60 >= 10
+         THEN regr_slope(r_px, r_sol) FILTER (WHERE r_sol < 0) OVER w60 END,
+    CASE WHEN regr_count(r_px, r_sol) OVER w60 >= 20 THEN corr(r_px, r_sol) OVER w60 END,
+    CASE WHEN regr_count(r_px, r_sol) OVER w60 >= 20
+         THEN stddev_samp(r_px) OVER w60 / NULLIF(stddev_samp(r_sol) OVER w60, 0) END,
+    ln(NULLIF(shares, 0) / NULLIF(shares_63, 0))::float8,
+    ln(NULLIF(holdings, 0) / NULLIF(holdings_63, 0))::float8,
+    ln(NULLIF(sps, 0) / NULLIF(sps_63, 0))::float8,
+    jsonb_strip_nulls(jsonb_build_object(
+        'price_missing', CASE WHEN close IS NULL THEN true END,
+        'sol_missing', CASE WHEN sol_usclose IS NULL THEN true END,
+        'shares_age_days', session_date - shares_as_of,
+        'bs_age_days', session_date - bs_as_of,
+        'bs_currency', CASE WHEN bs_currency <> 'USD' THEN bs_currency END,
+        'bs_stale', CASE WHEN bs_as_of < session_date - 200 THEN true END,
+        'cost_age_days', session_date - cost_as_of,
+        'cost_coverage', CASE WHEN cost_coverage < 1 THEN round(cost_coverage, 2) END,
+        'bs_missing_tags', bs_missing_tags,
+        'mnav_out_of_range', CASE WHEN mnav_raw NOT BETWEEN 0.05 AND 20 THEN round(mnav_raw, 3) END,
+        'ev_nonpositive', CASE WHEN bs_usable AND ev <= 0 THEN true END,
+        'cg_m_nav', cg_m_nav
+    ))
+FROM ret
+WINDOW w30 AS (PARTITION BY entity_id ORDER BY session_date ROWS BETWEEN 29 PRECEDING AND CURRENT ROW),
+       w60 AS (PARTITION BY entity_id ORDER BY session_date ROWS BETWEEN 59 PRECEDING AND CURRENT ROW),
+       w90 AS (PARTITION BY entity_id ORDER BY session_date ROWS BETWEEN 89 PRECEDING AND CURRENT ROW);

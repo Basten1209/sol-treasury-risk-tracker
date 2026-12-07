@@ -334,11 +334,10 @@ def parse_companyfacts(req: Request, m: re.Match, ctx: Context) -> Rows:
     for end in ends:
         used = {tag: per_tag[tag].get(end) for tag in per_tag}
 
-        def total(tags: list[str], used: dict = used) -> float | None:
-            if not tags:
-                return 0
-            vals = [used[t]["val"] for t in tags if used[t]]
-            return sum(vals) if vals else None
+        def total(tags: list[str], used: dict = used) -> float:
+            # A tag with no fact for this date counts as 0 (the instrument did not exist yet,
+            # e.g. DFDV before its 2025 convertible notes); xbrl_tags keeps the null visible.
+            return sum(used[t]["val"] for t in tags if used[t])
 
         latest = max((f for f in used.values() if f), key=lambda f: f["filed"])
         bs_rows.append(
@@ -413,6 +412,22 @@ def parse_yf_history(req: Request, m: re.Match, ctx: Context) -> Rows:
         factor *= ratio  # applies to rows before the split date
     rows.reverse()
     return {"core.equity_prices_daily": rows}
+
+
+def parse_yf_shares_history(req: Request, m: re.Match, ctx: Context) -> Rows:
+    rows = [
+        {
+            "ticker": req.params["ticker"],
+            "as_of": dt.date.fromisoformat(r["date"]),
+            "source": "yfinance",
+            "shares": r["shares"],
+            "filed_at": None,
+            "source_url": None,
+            "raw_id": req.raw_id,
+        }
+        for r in req.payload
+    ]
+    return {"core.shares_outstanding": rows}
 
 
 def parse_yf_info(req: Request, m: re.Match, ctx: Context) -> Rows:
@@ -512,6 +527,7 @@ HANDLERS: list[tuple[str, re.Pattern, Parser]] = [
     ),
     ("yfinance", re.compile(r"^history$"), parse_yf_history),
     ("yfinance", re.compile(r"^info$"), parse_yf_info),
+    ("yfinance", re.compile(r"^shares_history$"), parse_yf_shares_history),
     ("solana_rpc", re.compile(r"^getMultipleAccounts$"), parse_stake_pools),
 ]
 

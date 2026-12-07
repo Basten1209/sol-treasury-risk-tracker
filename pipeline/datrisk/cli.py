@@ -6,6 +6,7 @@ uv run datrisk check-config
 uv run datrisk ingest [--backfill] [--only treasury,market,onchain,sec,equities,lst] [--no-etl]
 uv run datrisk etl [--run-id RUN_ID]
 uv run datrisk collect-spot [--interval 60] [--flush-every 0] [--spool-dir DIR] [--iterations N]
+uv run datrisk build
 uv run datrisk report
 """
 
@@ -116,6 +117,22 @@ def cmd_collect_spot(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_build(args: argparse.Namespace) -> int:
+    from datrisk import build
+
+    with _connect() as conn:
+        result = build.build(conn)
+    print(f"build {result['build_id']}: {result['status']}", end="")
+    if result["status"] == "published":
+        print(f", as of {result['as_of_session']}, rows {result['row_counts']}")
+    else:
+        print(f" ({result.get('error')})")
+    for c in result.get("checks", []):
+        mark = "ok " if c["ok"] else ("FAIL" if c["severity"] == "fatal" else c["severity"].upper())
+        print(f"  [{mark}] {c['name']}: {c['detail']}")
+    return 0 if result["status"] == "published" else 1
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     from datrisk import report
 
@@ -165,6 +182,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--iterations", type=int, help="stop after N polls (default: run until SIGTERM)")
     p.set_defaults(func=cmd_collect_spot)
 
+    sub.add_parser(
+        "build", help="as-of timestamps, mart metrics and risk; publish if the gate passes"
+    ).set_defaults(func=cmd_build)
     sub.add_parser("report", help="row counts and time ranges of core tables").set_defaults(func=cmd_report)
 
     args = parser.parse_args(argv)
