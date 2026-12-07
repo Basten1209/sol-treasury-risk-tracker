@@ -54,12 +54,21 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen --no-dev
       - run: uv run datrisk migrate
+      - name: Hugging Face model cache (Chronos-2)
+        if: contains(fromJSON('["daily-close","weekly","backfill"]'), steps.pick.outputs.job)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-chronos-2-v1
 
       - name: daily-close
         if: steps.pick.outputs.job == 'daily-close'
         run: |
           uv run datrisk ingest --only treasury,market,equities,lst || echo "::warning::ingest was partial; building with what was collected"
           uv run datrisk build
+          uv sync --frozen --no-dev --extra ml
+          uv run datrisk forecast   # LightGBM and Chronos-2 run in separate processes
+          uv run datrisk build      # risk scores pick up the new forecast
       - name: crypto-refresh
         if: steps.pick.outputs.job == 'crypto-refresh'
         run: |
@@ -73,6 +82,8 @@ jobs:
         run: |
           uv run datrisk ingest --only sec,equities || echo "::warning::ingest was partial; building with what was collected"
           uv run datrisk build
+          uv sync --frozen --no-dev --extra ml
+          uv run datrisk backtest
       - name: backfill
         if: steps.pick.outputs.job == 'backfill'
         run: |

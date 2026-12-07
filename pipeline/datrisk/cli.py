@@ -7,6 +7,8 @@ uv run datrisk ingest [--backfill] [--only treasury,market,onchain,sec,equities,
 uv run datrisk etl [--run-id RUN_ID]
 uv run datrisk collect-spot [--interval 60] [--flush-every 0] [--spool-dir DIR] [--iterations N]
 uv run datrisk build
+uv run datrisk forecast [--origin YYYY-MM-DD]
+uv run datrisk backtest [--origins 26] [--step 5]
 uv run datrisk grant-readonly
 uv run datrisk report
 """
@@ -134,6 +136,40 @@ def cmd_build(args: argparse.Namespace) -> int:
     return 0 if result["status"] == "published" else 1
 
 
+def cmd_forecast(args: argparse.Namespace) -> int:
+    import datetime as dt
+    import json
+    import subprocess
+
+    if args.stage == "all":  # separate processes: LightGBM and torch OpenMP runtimes clash on macOS
+        base = [sys.executable, "-m", "datrisk.cli", "forecast"] + (
+            ["--origin", args.origin] if args.origin else []
+        )
+        for stage in ("sol", "dat"):
+            code = subprocess.run([*base, "--stage", stage], check=False).returncode
+            if code:
+                return code
+        return 0
+    from datrisk import forecast
+
+    origin = dt.date.fromisoformat(args.origin) if args.origin else None
+    with _connect() as conn:
+        result = forecast.forecast(conn, origin, stage=args.stage)
+    print(json.dumps(result, indent=2, default=str), flush=True)
+    return 0
+
+
+def cmd_backtest(args: argparse.Namespace) -> int:
+    import json
+
+    from datrisk import backtest
+
+    with _connect() as conn:
+        result = backtest.backtest(conn, n_origins=args.origins, step=args.step)
+    print(json.dumps(result, indent=2, default=str))
+    return 0
+
+
 def cmd_grant_readonly(args: argparse.Namespace) -> int:
     import os
 
@@ -200,6 +236,18 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser(
         "build", help="as-of timestamps, mart metrics and risk; publish if the gate passes"
     ).set_defaults(func=cmd_build)
+    p = sub.add_parser(
+        "forecast", help="SOL quantile paths (LightGBM) and DAT scenarios (Chronos-2); needs --extra ml"
+    )
+    p.add_argument("--origin", help="session date to forecast from (default: latest published session)")
+    p.add_argument(
+        "--stage", choices=["all", "sol", "dat"], default="all", help="sol = LightGBM, dat = Chronos-2"
+    )
+    p.set_defaults(func=cmd_forecast)
+    p = sub.add_parser("backtest", help="rolling-origin evaluation of 5 forecast variants; needs --extra ml")
+    p.add_argument("--origins", type=int, default=26, help="number of origins")
+    p.add_argument("--step", type=int, default=5, help="sessions between origins")
+    p.set_defaults(func=cmd_backtest)
     sub.add_parser(
         "grant-readonly", help="create or update the dashboard role from DATABASE_URL_READONLY"
     ).set_defaults(func=cmd_grant_readonly)

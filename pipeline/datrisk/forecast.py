@@ -1,0 +1,449 @@
+"""`datrisk forecast`: SOL quantile paths (LightGBM) and DAT price scenarios (Chronos-2), plan 8.
+
+Stage A trains LightGBM quantile models of the SOL log return k calendar days
+ahead (k = 1..32) on SOL and BTC daily data since 2020 and checks each quantile
+against a random walk (zero drift, 30-day realized volatility) with
+expanding-window cross-validation. Each of q10, q50 and q90 comes from
+whichever model had the lower pinball loss, so LightGBM is used only where it
+measurably helps.
+
+Stage B feeds each core company's split-adjusted log price to Chronos-2 with
+past-only covariates (market-cap mNAV, beta, volume) and known-future ones
+(log SOL, log cost/SOL), once per SOL scenario: the three LightGBM paths and
+seven fixed stress paths. Within a scenario the SOL path is fixed, so mNAV is
+monotonic in the share price and price quantiles map to mNAV quantiles.
+
+Variables derived from the share price are never given as future covariates
+(plan 8.1): that would make the forecast an identity of the mNAV forecast.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import math
+import uuid
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import psycopg
+from psycopg.types.json import Jsonb
+
+HORIZON = 20
+QUANTILES = [0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95]
+SOL_ALPHAS = (0.1, 0.5, 0.9)
+MAX_DAYS = 32
+STRESS = (-0.40, -0.20, -0.10, 0.0, 0.10, 0.20, 0.40)
+LGBM_VER = "lgbm-v1"
+CHRONOS_MODEL = "amazon/chronos-2"
+Z = {0.1: -1.2815515655446004, 0.5: 0.0, 0.9: 1.2815515655446004}
+FEATURES = [
+    "r1", "r3", "r7", "r14", "r30", "rv7", "rv30", "pk7", "pk30", "dd90",
+    "btc_r1", "btc_r7", "btc_r30", "solbtc30", "volz30", "k",
+]  # fmt: skip
+LGBM_PARAMS = {
+    "objective": "quantile", "n_estimators": 400, "learning_rate": 0.03, "num_leaves": 15, "min_child_samples": 200,
+    "subsample": 0.8, "subsample_freq": 1, "colsample_bytree": 0.8, "random_state": 7, "verbose": -1,
+}  # fmt: skip
+
+
+# ------------------------------------------------------------------ Stage A: SOL
+
+
+def load_daily(conn: psycopg.Connection) -> pd.DataFrame:
+    """SOL and BTC at 00:00 UTC, SOL volume, and the previous day's SOL high/low."""
+    rows = conn.execute(
+        """SELECT coin_id, (source_ts AT TIME ZONE 'UTC')::date, price_usd::float8, volume_24h_usd::float8
+           FROM core.coin_prices
+           WHERE series = 'daily' AND coin_id IN ('solana', 'bitcoin')
+             AND source_ts = date_trunc('day', source_ts AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'"""
+    ).fetchall()
+    df = pd.DataFrame(rows, columns=["coin", "d", "price", "volume"])
+    df["d"] = pd.to_datetime(df["d"])
+    price = df.pivot_table(index="d", columns="coin", values="price")
+    volume = df.pivot_table(index="d", columns="coin", values="volume")
+    out = pd.DataFrame({"sol": price["solana"], "btc": price["bitcoin"], "sol_vol": volume["solana"]})
+    ohlc = conn.execute(
+        "SELECT day, high::float8, low::float8 FROM core.coin_ohlc_daily WHERE coin_id = 'solana'"
+    ).fetchall()
+    o = pd.DataFrame(ohlc, columns=["day", "high", "low"])
+    o.index = pd.to_datetime(o["day"]) + pd.Timedelta(days=1)  # candle `day` is complete at 00:00 of day+1
+    out = out.join(o[["high", "low"]], how="left").sort_index()
+    out = out.asfreq("D").ffill(limit=3)
+    return out.dropna(subset=["sol"])
+
+
+def sol_features(df: pd.DataFrame) -> pd.DataFrame:
+    s, b = np.log(df["sol"]), np.log(df["btc"])
+    r = s.diff()
+    f = pd.DataFrame(index=df.index)
+    for n in (1, 3, 7, 14, 30):
+        f[f"r{n}"] = s - s.shift(n)
+    for n in (7, 30):
+        f[f"rv{n}"] = r.rolling(n).std()
+    hl = np.log(df["high"] / df["low"]) ** 2
+    for n in (7, 30):
+        f[f"pk{n}"] = np.sqrt(hl.rolling(n, min_periods=max(3, n // 2)).mean() / (4 * math.log(2)))
+    f["dd90"] = s - s.rolling(90, min_periods=30).max()
+    for n in (1, 7, 30):
+        f[f"btc_r{n}"] = b - b.shift(n)
+    f["solbtc30"] = (s - b) - (s - b).shift(30)
+    lv = np.log(df["sol_vol"].where(df["sol_vol"] > 0))
+    f["volz30"] = (lv - lv.rolling(30).mean()) / lv.rolling(30).std()
+    return f
+
+
+def training_rows(f: pd.DataFrame, sol: pd.Series, cutoff: pd.Timestamp) -> pd.DataFrame:
+    """One row per (date, k): features at the date, target ln(S[d+k]/S[d]) realized by `cutoff`."""
+    s = np.log(sol)
+    parts = []
+    for k in range(1, MAX_DAYS + 1):
+        part = f.copy()
+        part["k"] = k
+        part["y"] = s.shift(-k) - s
+        part["d"] = f.index
+        parts.append(part[part["d"] + pd.Timedelta(days=k) <= cutoff])
+    x = pd.concat(parts).dropna(subset=["y", "rv30"])
+    return x[x["d"] >= pd.Timestamp("2020-07-15")]
+
+
+def pinball(y: np.ndarray, q: np.ndarray, alpha: float) -> float:
+    d = y - q
+    return float(np.mean(np.maximum(alpha * d, (alpha - 1) * d)))
+
+
+def fit_quantiles(x: pd.DataFrame) -> dict[float, Any]:
+    import lightgbm as lgb
+
+    models = {}
+    for alpha in SOL_ALPHAS:  # native API (no scikit-learn); the parameter names are LightGBM aliases
+        data = lgb.Dataset(x[FEATURES], x["y"], free_raw_data=False)
+        models[alpha] = lgb.train({**LGBM_PARAMS, "alpha": alpha}, data)
+    return models
+
+
+def predict_quantiles(models: dict[float, Any], x: pd.DataFrame) -> np.ndarray:
+    """Rows x 3 array (q10, q50, q90), sorted so quantiles never cross."""
+    return np.sort(np.column_stack([models[a].predict(x[FEATURES]) for a in SOL_ALPHAS]), axis=1)
+
+
+def cross_validate(x: pd.DataFrame, folds: int = 6, block_days: int = 180) -> dict[str, Any]:
+    """Expanding-window CV with a MAX_DAYS gap; pinball loss of LightGBM vs a random walk."""
+    end = x["d"].max()
+    scores: dict[str, list[float]] = {f"{m}_{a}": [] for m in ("lgbm", "rw") for a in SOL_ALPHAS}
+    for i in range(folds, 0, -1):
+        start = end - pd.Timedelta(days=block_days * i)
+        test = x[(x["d"] > start) & (x["d"] <= start + pd.Timedelta(days=block_days))]
+        train = x[x["d"] + pd.Timedelta(days=MAX_DAYS) <= start]
+        if len(test) == 0 or len(train) < 5000:
+            continue
+        q = predict_quantiles(fit_quantiles(train), test)
+        y = test["y"].to_numpy()
+        sigma = test["rv30"].to_numpy() * np.sqrt(test["k"].to_numpy())
+        for j, a in enumerate(SOL_ALPHAS):
+            scores[f"lgbm_{a}"].append(pinball(y, q[:, j], a))
+            scores[f"rw_{a}"].append(pinball(y, Z[a] * sigma, a))
+    mean = {k: float(np.mean(v)) for k, v in scores.items() if v}
+    mean["folds"] = len(scores["lgbm_0.5"])
+    mean["use_lgbm"] = {str(a): bool(mean.get(f"lgbm_{a}", 1) < mean.get(f"rw_{a}", 0)) for a in SOL_ALPHAS}
+    return mean
+
+
+def future_business_days(origin: dt.date, n: int = HORIZON) -> list[pd.Timestamp]:
+    return list(pd.bdate_range(pd.Timestamp(origin) + pd.offsets.BDay(1), periods=n))
+
+
+def sol_paths(
+    models: dict[float, Any], feat_row: pd.Series, origin: dt.date, use_lgbm: dict[str, bool]
+) -> pd.DataFrame:
+    """q10/q50/q90 of ln(S_h / S_origin) for each of the next HORIZON business days, each quantile
+    from LightGBM or the random walk, whichever won cross-validation."""
+    dates = future_business_days(origin)
+    x = pd.DataFrame([feat_row] * len(dates))
+    x["k"] = [(d.date() - origin).days for d in dates]
+    lgbm = predict_quantiles(models, x)
+    sigma = float(feat_row["rv30"]) * np.sqrt(x["k"].to_numpy())
+    cols = [lgbm[:, j] if use_lgbm[str(a)] else Z[a] * sigma for j, a in enumerate(SOL_ALPHAS)]
+    q = np.sort(np.column_stack(cols), axis=1)
+    return pd.DataFrame(
+        {"target_date": [d.date() for d in dates], "q10": q[:, 0], "q50": q[:, 1], "q90": q[:, 2]}
+    )
+
+
+# -------------------------------------------------------- Stage B: DAT prices
+
+
+def load_dat(conn: psycopg.Connection, origin: dt.date) -> pd.DataFrame:
+    rows = conn.execute(
+        """SELECT f.ticker, f.session_date, f.close::float8, f.split_ratio::float8, f.mnav_mcap::float8,
+                  f.beta_60, f.holdings::float8, f.market_cap::float8, f.ev::float8, f.sol_usclose::float8,
+                  f.avg_cost::float8, e.volume::float8
+           FROM mart.features_daily f
+           JOIN core.companies c USING (entity_id)
+           LEFT JOIN core.equity_prices_daily e ON e.ticker = f.ticker AND e.session_date = f.session_date
+           WHERE c.cohort = 'core' AND f.session_date <= %s
+           ORDER BY f.ticker, f.session_date""",
+        (origin,),
+    ).fetchall()
+    cols = ["ticker", "date", "close", "split_ratio", "mnav_mcap", "beta_60", "holdings", "market_cap", "ev",
+            "sol", "avg_cost", "volume"]  # fmt: skip
+    df = pd.DataFrame(rows, columns=cols)
+    df["date"] = pd.to_datetime(df["date"])
+    return df
+
+
+def build_context(
+    dat: pd.DataFrame, origin: dt.date, min_obs: int = 60
+) -> tuple[pd.DataFrame, dict[str, dict]]:
+    """Business-day context per ticker (holidays NaN) plus the state at the origin for mNAV conversion."""
+    frames, state = [], {}
+    for ticker, g in dat.groupby("ticker"):
+        g = g.set_index("date").sort_index()
+        split_index = g["split_ratio"].fillna(1.0).cumprod()
+        adj = g["close"] * split_index / split_index.iloc[-1]  # continuous price on the origin's share basis
+        idx = pd.bdate_range(g.index.min(), pd.Timestamp(origin))
+        c = pd.DataFrame(index=idx)
+        c["log_px"] = np.log(adj).reindex(idx)
+        if c["log_px"].notna().sum() < min_obs:
+            continue
+        sol = g["sol"].reindex(idx).ffill()
+        c["log_sol"] = np.log(sol)
+        c["log_cost_ratio"] = np.log(g["avg_cost"].reindex(idx).ffill().bfill()) - c["log_sol"]
+        c["mnav_mcap"] = g["mnav_mcap"].reindex(idx).ffill().bfill()
+        c["beta_60"] = g["beta_60"].reindex(idx).ffill().bfill()
+        c["log_volume"] = np.log1p(g["volume"].reindex(idx)).ffill().bfill()
+        c = c.ffill().bfill().assign(log_px=c["log_px"])  # covariates complete; target keeps its gaps
+        c["item_id"], c["timestamp"] = ticker, idx
+        frames.append(c.reset_index(drop=True))
+        last = g.iloc[-1]
+        if pd.notna(last["market_cap"]) and pd.notna(last["holdings"]) and last["holdings"] > 0:
+            shares = last["market_cap"] / last["close"]
+            net = (last["ev"] - last["market_cap"]) if pd.notna(last["ev"]) else 0.0
+            basis = "ev" if pd.notna(last["ev"]) else "mcap"
+        else:
+            shares, net, basis = None, None, None
+        state[ticker] = {
+            "close": float(last["close"]),
+            "sol": float(last["sol"]),
+            "avg_cost": float(g["avg_cost"].ffill().iloc[-1]) if g["avg_cost"].notna().any() else None,
+            "holdings": float(last["holdings"]) if pd.notna(last["holdings"]) else None,
+            "shares": shares,
+            "net_debt": net,
+            "mnav_basis": basis,
+        }
+    ctx = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    return ctx, state
+
+
+def scenarios(paths: pd.DataFrame) -> dict[str, np.ndarray]:
+    """ln(S_h / S_origin) per scenario over the next HORIZON business days."""
+    out = {f"lgbm_q{int(a * 100)}": paths[f"q{int(a * 100)}"].to_numpy() for a in SOL_ALPHAS}
+    h = np.arange(1, HORIZON + 1) / HORIZON
+    for x in STRESS:
+        out[f"stress_{round(x * 100):+d}"] = h * math.log(1 + x)
+    return out
+
+
+def future_frame(
+    ctx: pd.DataFrame, state: dict[str, dict], origin: dt.date, path: np.ndarray
+) -> pd.DataFrame:
+    dates = future_business_days(origin)
+    frames = []
+    for ticker in ctx["item_id"].unique():
+        s = state[ticker]
+        log_sol = math.log(s["sol"]) + path
+        cost = s["avg_cost"] or s["sol"]
+        frames.append(
+            pd.DataFrame({
+                "item_id": ticker,
+                "timestamp": dates,
+                "log_sol": log_sol,
+                "log_cost_ratio": math.log(cost) - log_sol,
+            })
+        )  # fmt: skip
+    return pd.concat(frames, ignore_index=True)
+
+
+def load_chronos():
+    from chronos import Chronos2Pipeline
+
+    pipe = Chronos2Pipeline.from_pretrained(CHRONOS_MODEL, device_map="cpu")
+    return pipe, f"chronos2-{_hf_revision(CHRONOS_MODEL)[:8]}"
+
+
+def _hf_revision(repo: str) -> str:
+    """Commit of the cached model snapshot, so a model update shows up as a new model_ver."""
+    try:
+        from huggingface_hub.constants import HF_HUB_CACHE
+
+        ref = Path(HF_HUB_CACHE) / f"models--{repo.replace('/', '--')}" / "refs" / "main"
+        return ref.read_text().strip() or "main"
+    except (ImportError, OSError):
+        return "main"
+
+
+def _is_level(col: object) -> bool:
+    try:
+        return 0 < float(col) < 1
+    except (TypeError, ValueError):
+        return False
+
+
+def predict_prices(pipe, ctx: pd.DataFrame, fut: pd.DataFrame | None) -> pd.DataFrame:
+    cols = ["item_id", "timestamp", "log_px"] + [
+        c for c in ctx.columns if c not in ("item_id", "timestamp", "log_px")
+    ]
+    return pipe.predict_df(
+        ctx[cols], future_df=fut, id_column="item_id", timestamp_column="timestamp", target="log_px",
+        prediction_length=HORIZON, quantile_levels=QUANTILES,
+    )  # fmt: skip
+
+
+# ------------------------------------------------------------------- driver
+
+
+def _latest_origin(conn: psycopg.Connection) -> dt.date:
+    return conn.execute("SELECT max(session_date) FROM mart.features_daily").fetchone()[0]
+
+
+def _hash_frame(df: pd.DataFrame) -> str:
+    return hashlib.sha256(pd.util.hash_pandas_object(df, index=False).values.tobytes()).hexdigest()
+
+
+def run_sol_stage(
+    conn: psycopg.Connection, origin: dt.date
+) -> tuple[pd.DataFrame, dict[str, Any], uuid.UUID]:
+    daily = load_daily(conn)
+    feats = sol_features(daily)
+    cutoff = pd.Timestamp(origin)
+    x = training_rows(feats, daily["sol"], cutoff)
+    cv = cross_validate(x)
+    models = fit_quantiles(x)
+    row = feats.loc[:cutoff].iloc[-1]
+    paths = sol_paths(models, row, origin, cv["use_lgbm"])
+    run_id = uuid.uuid4()
+    used = set(cv["use_lgbm"].values())
+    rule = "mixed" if len(used) > 1 else ("lgbm" if used == {True} else "random_walk")
+    conn.execute(
+        """INSERT INTO ml.model_runs (model_run_id, origin, stage, model_ver, config, metrics, input_hash)
+           VALUES (%s, %s, 'sol_quantiles', %s, %s, %s, %s)""",
+        (run_id, origin, LGBM_VER, Jsonb({"params": LGBM_PARAMS, "features": FEATURES, "max_days": MAX_DAYS,
+                                           "train_rows": len(x), "feature_date": str(row.name.date())}),
+         Jsonb(cv), _hash_frame(x[FEATURES + ["y"]])),
+    )  # fmt: skip
+    with conn.cursor() as cur:
+        cur.executemany(
+            """INSERT INTO ml.cov_forecasts (origin, variable, horizon, model_ver, target_date, q10, q50, q90,
+                                             method, model_run_id)
+               VALUES (%s, 'sol_log_return', %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
+            [
+                (origin, h + 1, LGBM_VER, r.target_date, r.q10, r.q50, r.q90, rule, run_id)
+                for h, r in enumerate(paths.itertuples())
+            ],
+        )
+    return paths, cv, run_id
+
+
+def run_dat_stage(
+    conn: psycopg.Connection, origin: dt.date, paths: pd.DataFrame, pipe=None, model_ver=None
+) -> dict[str, Any]:
+    dat = load_dat(conn, origin)
+    ctx, state = build_context(dat, origin)
+    if ctx.empty:
+        return {"tickers": 0}
+    if pipe is None:
+        pipe, model_ver = load_chronos()
+    run_id = uuid.uuid4()
+    scen = scenarios(paths)
+    conn.execute(
+        """INSERT INTO ml.model_runs (model_run_id, origin, stage, model_ver, config, input_hash)
+           VALUES (%s, %s, 'dat_scenarios', %s, %s, %s)""",
+        (run_id, origin, model_ver, Jsonb({"model": CHRONOS_MODEL, "quantiles": QUANTILES, "horizon": HORIZON,
+                                           "scenarios": list(scen), "tickers": sorted(state)}),
+         _hash_frame(ctx.drop(columns=["timestamp"]))),
+    )  # fmt: skip
+    rows = []
+    for name, path in scen.items():
+        pred = predict_prices(pipe, ctx, future_frame(ctx, state, origin, path))
+        qcols = sorted((c for c in pred.columns if _is_level(c)), key=float)
+        for ticker, g in pred.groupby("item_id"):
+            s = state[ticker]
+            g = g.sort_values("timestamp")
+            for h, (ts, logs) in enumerate(zip(g["timestamp"], g[qcols].to_numpy(), strict=True)):
+                sol_h = s["sol"] * math.exp(path[h])
+                px = [math.exp(v) for v in logs]
+                if s["shares"] is not None:
+                    mnav = [(p * s["shares"] + s["net_debt"]) / (s["holdings"] * sol_h) for p in px]
+                else:
+                    mnav = [None] * len(QUANTILES)
+                rows.append((origin, ticker, h + 1, name, model_ver, ts.date(), sol_h, *px, *mnav,
+                             s["mnav_basis"], run_id))  # fmt: skip
+    with conn.cursor() as cur:
+        cur.executemany(
+            """INSERT INTO ml.dat_forecasts (origin, ticker, horizon, scenario, model_ver, target_date, sol_price,
+                   px_q05, px_q10, px_q25, px_q50, px_q75, px_q90, px_q95,
+                   mnav_q05, mnav_q10, mnav_q25, mnav_q50, mnav_q75, mnav_q90, mnav_q95, mnav_basis, model_run_id)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT DO NOTHING""",
+            rows,
+        )
+    return {"tickers": len(state), "scenarios": len(scen), "rows": len(rows), "model_ver": model_ver}
+
+
+def score_forecasts(conn: psycopg.Connection) -> int:
+    """Score the base scenario once its target session has a close (log-price pinball, 80% coverage)."""
+    cur = conn.execute(
+        """
+        INSERT INTO ml.forecast_scores (origin, ticker, horizon, scenario, model_ver, actual_px, wql, covered_80)
+        SELECT f.origin, f.ticker, f.horizon, f.scenario, f.model_ver, e.close,
+               (SELECT avg(greatest(a * (ln(e.close) - ln(q)), (a - 1) * (ln(e.close) - ln(q))))
+                FROM unnest(ARRAY[0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95],
+                            ARRAY[f.px_q05, f.px_q10, f.px_q25, f.px_q50, f.px_q75, f.px_q90, f.px_q95]) AS u(a, q)),
+               e.close BETWEEN f.px_q10 AND f.px_q90
+        FROM ml.dat_forecasts f
+        JOIN core.equity_prices_daily e ON e.ticker = f.ticker AND e.session_date = f.target_date
+        WHERE f.scenario = 'lgbm_q50'
+          AND NOT EXISTS (  -- a split between origin and target would need rescaling; skip those
+              SELECT 1 FROM core.equity_prices_daily s
+              WHERE s.ticker = f.ticker AND s.session_date > f.origin AND s.session_date <= f.target_date
+                AND s.split_ratio <> 1)
+        ON CONFLICT DO NOTHING
+        """
+    )
+    return cur.rowcount
+
+
+def load_paths(conn: psycopg.Connection, origin: dt.date) -> pd.DataFrame | None:
+    rows = conn.execute(
+        """SELECT target_date, q10, q50, q90 FROM ml.cov_forecasts
+           WHERE origin = %s AND variable = 'sol_log_return' AND model_ver = %s ORDER BY horizon""",
+        (origin, LGBM_VER),
+    ).fetchall()
+    if len(rows) != HORIZON:
+        return None
+    return pd.DataFrame(rows, columns=["target_date", "q10", "q50", "q90"])
+
+
+def forecast(conn: psycopg.Connection, origin: dt.date | None = None, stage: str = "sol") -> dict[str, Any]:
+    """Run one stage. LightGBM and torch each ship an OpenMP runtime that clash on macOS, so
+    `datrisk forecast` runs the `sol` and `dat` stages in separate processes; `dat` reads the
+    SOL paths that `sol` stored in ml.cov_forecasts."""
+    origin = origin or _latest_origin(conn)
+    out: dict[str, Any] = {"origin": str(origin), "stage": stage}
+    if stage == "sol":
+        if load_paths(conn, origin) is not None:
+            return {**out, "status": "exists (append-only)"}
+        _, cv, _ = run_sol_stage(conn, origin)
+        return {**out, "status": "published", "sol_cv": cv}
+    paths = load_paths(conn, origin)
+    if paths is None:
+        return {**out, "status": "missing SOL paths; run the sol stage first"}
+    scored = score_forecasts(conn)
+    done = conn.execute(
+        "SELECT count(*) FROM ml.dat_forecasts WHERE origin = %s AND scenario = 'lgbm_q50'", (origin,)
+    ).fetchone()[0]
+    if done:
+        return {**out, "status": "exists (append-only)", "scored": scored}
+    return {**out, "status": "published", "dat": run_dat_stage(conn, origin, paths), "scored": scored}

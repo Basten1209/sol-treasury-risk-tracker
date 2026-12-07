@@ -54,4 +54,4 @@ def grant_readonly(conn: psycopg.Connection, readonly_url: str) -> str:
         for table in READABLE_CORE:
             conn.execute(sql.SQL("GRANT SELECT ON core.{} TO {}").format(sql.Identifier(table), ident))
         conn.execute(sql.SQL("GRANT SELECT ON ops.builds TO {}").format(ident))
-    return f"{verb.lower()}d role {role}"
+    return f"{'updated' if exists else 'created'} role {role}"
