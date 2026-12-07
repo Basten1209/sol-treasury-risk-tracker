@@ -10,7 +10,7 @@ For each company it builds daily time series of:
 
 It also shows how each company's share price and mNAV may move under SOL price scenarios (Chronos-2, conditioned on ten SOL paths), and publishes the backtest that says how far to trust that.
 
-> **Status (2026-12-07): working end to end locally.** Ingest, ETL, SQL metrics and risk scores, forecasts, backtest and all dashboard pages run on a local PostgreSQL. Production (Neon, GitHub Actions schedules, Vercel) is configured in this repository and waits for those accounts; see [`deploy/README.md`](deploy/README.md).
+> **Live: https://sol-treasury-risk-tracker.vercel.app** · Status (2026-12-07): running in production. GitHub Actions ingests on a schedule into Neon PostgreSQL (hourly DEX candles, crypto twice a day, the full close-of-day build with forecasts on weekdays, SEC filings, backtest and a backup on Sundays), and the dashboard on Vercel reads it with a read-only role. Setup is in [`deploy/README.md`](deploy/README.md).
 > The implementation plan (in Korean) is at [`docs/implementation-plan.md`](docs/implementation-plan.md); measured API formats are in [`docs/coingecko-api-catalog.md`](docs/coingecko-api-catalog.md).
 
 | Overview | Company: SOL scenarios |

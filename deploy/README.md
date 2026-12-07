@@ -2,9 +2,9 @@
 
 | Piece | Where | Cost |
 |---|---|---|
-| Database | Neon Free via Vercel Storage (Postgres 18, AWS us-east-1); local and CI use Postgres 17 | Free: 1 GB storage, 100 CU-hours a month, scale to zero after 5 idle minutes |
+| Database | Neon Free via Vercel Storage (Postgres 18, AWS us-east-1); CI tests on Postgres 18, local docker uses 17 | Free: 1 GB storage, 100 CU-hours a month, scale to zero after 5 idle minutes |
 | Scheduled pipeline | GitHub Actions, [`.github/workflows/pipeline.yml`](../.github/workflows/pipeline.yml) | Free for a public repository |
-| Dashboard | Vercel (Next.js in `web/`) | Free (Hobby) |
+| Dashboard | Vercel (Next.js in `web/`), https://sol-treasury-risk-tracker.vercel.app (region iad1, next to Neon) | Free (Hobby) |
 | SOL spot every 60 s | Optional, local only: `docker compose --profile collector up -d --build` | - |
 
 No always-on server is used (decided 2026-12-07). Minute-level SOL prices come
