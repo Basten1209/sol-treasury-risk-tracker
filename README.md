@@ -56,7 +56,7 @@ CoinGecko is the main data source. Every response is stored as JSONB in `raw.res
 - **Tokenized treasury stock.** DFDVx, a tokenized DeFi Development share, trades 24/7 on Solana DEXes. The pipeline stores the largest DFDVx/SOL pool's daily, hourly and minute candles from CoinGecko's onchain API, and the Onchain page compares them with the Nasdaq close, so the stock can be read on weekends.
 - **Treasury liquid staking tokens.** dfdvSOL and fwdSOL are the LSTs of DeFi Development and Forward Industries. Their SOL value is read directly from the Sanctum stake pool accounts with `getMultipleAccounts` and decoded from the SPL Stake Pool layout (`total_lamports / pool_token_supply`), because their market prices are stale or too thinly traded to use ([`pipeline/datrisk/etl.py`](pipeline/datrisk/etl.py), `parse_stake_pools`).
 - **Minute-level SOL.** The Orca SOL/USDC pool's 1-minute candles stand in for an always-on price collector.
-- **Network activity as a forecast input.** Daily Solana DEX volume, chain fees, stablecoin supply and TVL (DefiLlama, no key) enter the LightGBM SOL model as features and Chronos-2 as past covariates, and are kept only where cross-validation and the backtest show they help. They improved LightGBM's median SOL quantile by 13% but not past the random walk, and did not improve the share-price forecasts, even when given the activity that actually happened; the Onchain page shows both tests.
+- **Network activity as a forecast input.** Daily Solana DEX volume, chain fees, stablecoin supply and TVL (DefiLlama, no key) were tested in 16 forms (levels, 7-vs-30-day momentum, 30- and 90-day changes, year over year) with `datrisk experiment`. In the LightGBM SOL model, DEX momentum and the 30-day changes of stablecoin supply and TVL in SOL cut the loss by 10% against market features alone (in all six windows), while fee momentum and every year-over-year form made it worse; that is still not enough to beat the random walk. In the share-price forecasts no form helped by more than the noise, not even the activity that actually happened. The Onchain and Methodology pages show the tests.
 
 ## Does the risk score work?
 
@@ -73,7 +73,9 @@ So the dashboard shows no composite score: it leads with mNAV and shows the cove
 
 ## Forecasts and how far to trust them
 
-LightGBM quantile models of SOL, with and without Solana network activity, are cross-validated against a random walk per quantile and used only where they win (on 2026-12-04 the random walk won all three quantiles, and the dashboard says so). Chronos-2 then forecasts each core company's share price under ten SOL paths. In a 26-origin backtest, knowing the actual SOL path cuts the 20-session error by about 40% against a random walk, while forecasting without it does not beat the random walk. The dashboard therefore presents scenario-conditional forecasts and publishes the full backtest on the Methodology page.
+LightGBM quantile models of SOL, with and without Solana network activity, are cross-validated against a random walk per quantile and used only where they win (on 2026-12-04 the random walk won all three quantiles, and the dashboard says so). Each core company's share price is then forecast under ten SOL paths: Chronos-2's quantiles averaged with a β line (last price + shrunk β × the SOL path, with a band from the residual volatility).
+
+The average came out of `datrisk experiment` ([`pipeline/datrisk/experiments.py`](pipeline/datrisk/experiments.py)), which scores 29 Chronos-2 setups on 26 origins with the SOL path known: dropping each covariate, adding network activity in several forms, and switching the target from the log price to the daily return or to the excess return over β × SOL. At 20 sessions none beat the plain β line, which beat Chronos-2 alone by 14% (block-bootstrap interval below zero). The line wins for DFDV and UPXI and Chronos-2 for FWDI and HSDT; their average is within noise of the line at 20 sessions, best at 10, and close to the best for every company, so the dashboard publishes the average. Knowing the actual SOL path cuts the 20-session error by about half against a random walk, while forecasting without it does not beat the random walk. The dashboard therefore presents scenario-conditional forecasts and publishes the full backtest and every experiment on the Methodology page.
 
 ## Setup
 
@@ -88,7 +90,8 @@ uv run datrisk ingest --backfill  # full history from all sources (about 100 req
 uv run datrisk build              # as-of rules, SQL metrics and risk scores, quality gate, publish
 uv run datrisk forecast           # SOL quantile paths, then Chronos-2 scenarios (downloads the model once)
 uv run datrisk build              # risk scores pick up the forecast
-uv run datrisk backtest           # optional: 26 weekly origins, five variants
+uv run datrisk backtest           # optional: 26 weekly origins, ten variants
+uv run datrisk experiment         # optional: covariate, transform and target ablations (about 30 minutes)
 uv run datrisk grant-readonly     # dashboard role from DATABASE_URL_READONLY
 cd web && npm install && npm run dev   # http://localhost:3000
 ```
