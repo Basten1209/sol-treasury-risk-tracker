@@ -28,7 +28,7 @@ It also shows how each company's share price and mNAV may move under SOL price s
 
 | Layer | Choice |
 |---|---|
-| Sources | CoinGecko API (public treasury holdings and transactions, SOL and BTC market data, Solana onchain pools), Solana RPC (LST stake pools), SEC EDGAR XBRL (balance sheets, crypto-asset cost and SOL counts) and filings, Yahoo Finance equity prices and share counts |
+| Sources | CoinGecko API (public treasury holdings and transactions, SOL and BTC market data, Solana onchain pools), Solana RPC (LST stake pools), SEC EDGAR XBRL (balance sheets, crypto-asset cost and SOL counts) and filings, Yahoo Finance equity prices and share counts, DefiLlama (Solana network activity) |
 | Batch pipeline | Python (`datrisk` CLI) on a GitHub Actions schedule ([`pipeline.yml`](.github/workflows/pipeline.yml)): ingest → ETL → SQL metrics and risk → LightGBM → Chronos-2 → publish |
 | Intraday prices | Scheduled jobs store 5-minute SOL prices (last 24 hours, twice a day) and 1-minute OHLCV for the SOL/USDC and DFDVx/SOL pools (hourly). An optional local collector samples the SOL spot price every minute |
 | Storage | One PostgreSQL database: raw API payloads as JSONB (`raw`), run logs (`ops`), normalized data (`core`), metrics (`mart`), forecasts and scores (`ml`) |
@@ -56,6 +56,7 @@ CoinGecko is the main data source. Every response is stored as JSONB in `raw.res
 - **Tokenized treasury stock.** DFDVx, a tokenized DeFi Development share, trades 24/7 on Solana DEXes. The pipeline stores the largest DFDVx/SOL pool's daily, hourly and minute candles from CoinGecko's onchain API, and the Onchain page compares them with the Nasdaq close, so the stock can be read on weekends.
 - **Treasury liquid staking tokens.** dfdvSOL and fwdSOL are the LSTs of DeFi Development and Forward Industries. Their SOL value is read directly from the Sanctum stake pool accounts with `getMultipleAccounts` and decoded from the SPL Stake Pool layout (`total_lamports / pool_token_supply`), because their market prices are stale or too thinly traded to use ([`pipeline/datrisk/etl.py`](pipeline/datrisk/etl.py), `parse_stake_pools`).
 - **Minute-level SOL.** The Orca SOL/USDC pool's 1-minute candles stand in for an always-on price collector.
+- **Network activity as a forecast input.** Daily Solana DEX volume, chain fees, stablecoin supply and TVL (DefiLlama, no key) enter the LightGBM SOL model as features and Chronos-2 as past covariates, and are kept only where cross-validation and the backtest show they help. They improved LightGBM's median SOL quantile by 13% but not past the random walk, and did not improve the share-price forecasts, even when given the activity that actually happened; the Onchain page shows both tests.
 
 ## Does the risk score work?
 
@@ -72,7 +73,7 @@ So the dashboard shows no composite score: it leads with mNAV and shows the cove
 
 ## Forecasts and how far to trust them
 
-LightGBM quantile models of SOL are cross-validated against a random walk per quantile and used only where they win (on 2026-12-04 the random walk won all three quantiles, and the dashboard says so). Chronos-2 then forecasts each core company's share price under ten SOL paths. In a 26-origin backtest, knowing the actual SOL path cuts the 20-session error by about 40% against a random walk, while forecasting without it does not beat the random walk. The dashboard therefore presents scenario-conditional forecasts and publishes the full backtest on the Methodology page.
+LightGBM quantile models of SOL, with and without Solana network activity, are cross-validated against a random walk per quantile and used only where they win (on 2026-12-04 the random walk won all three quantiles, and the dashboard says so). Chronos-2 then forecasts each core company's share price under ten SOL paths. In a 26-origin backtest, knowing the actual SOL path cuts the 20-session error by about 40% against a random walk, while forecasting without it does not beat the random walk. The dashboard therefore presents scenario-conditional forecasts and publishes the full backtest on the Methodology page.
 
 ## Setup
 
@@ -104,4 +105,4 @@ Data probes write to the gitignored `data/local/`:
 
 ## Attribution and disclaimer
 
-Market, treasury and onchain data are provided by [CoinGecko](https://www.coingecko.com/) and attributed on every dashboard page. Filings come from SEC EDGAR, equity prices from Yahoo Finance. Nothing in this project is financial advice.
+Market, treasury and onchain data are provided by [CoinGecko](https://www.coingecko.com/) and attributed on every dashboard page. Filings come from SEC EDGAR, equity prices from Yahoo Finance, Solana network activity from [DefiLlama](https://defillama.com/chain/solana). Nothing in this project is financial advice.

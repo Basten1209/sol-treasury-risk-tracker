@@ -330,6 +330,7 @@ Chronos-2는 `df`와 `future_df`에 **모두** 있는 컬럼을 known-future 공
 | **타깃** | `log(P)` | Chronos-2 |
 | **past-only** | mNAV, 60일 β, 하방 β, 주가 실현변동성, 주식 거래량(log), xStock 괴리(DFDV만) | 넣지 않는다. 모두 P의 함수라서, 미래 mNAV·SOL·H·N·순부채를 주면 `P = (mNAV·H·S − D − Pf + K) / N`로 결정된다 → Chronos-2가 LightGBM의 mNAV 예측을 되풀이할 뿐이다 |
 | **known-future: SOL 시장** | `log(S)`, SOL 20일 실현변동성 | **LightGBM 분위 예측**(§8.2) 또는 고정 스트레스 시나리오 |
+| **past-only: Solana 네트워크 활동** (2026-12-07 추가) | DefiLlama DEX 거래량·체인 수수료(7일 평균), 스테이블코인 공급 | 넣지 않는다. 백테스트에서 오차를 줄일 때만 운영에 쓴다(현재 미사용, [`analysis-plan.md`](analysis-plan.md) §0.1 I) |
 | **known-future: SOL 파생** | 원가 여유 `1 − C/S`, 미실현 손익률 | SOL 경로와 마지막 C로 결정론적 계산 |
 | **known-future: 기업 상태** | SOL/주 `H/N`, 평균원가 `C` | 마지막 값 유지. 공시 이벤트로 바뀌는 계단 함수이고 이벤트가 수십 건뿐이라 LightGBM으로 예측하기 어렵다. "추가 매입 X SOL"은 시나리오 옵션 |
 
