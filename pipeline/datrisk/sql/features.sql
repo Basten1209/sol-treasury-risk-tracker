@@ -32,11 +32,15 @@ asof AS (
            sh.as_of AS shares_as_of,
            coalesce(si_now.split_index, 1) AS split_index_now,
            coalesce(si_then.split_index, 1) AS split_index_then,
+           coalesce(hs.holding_balance, 0) AS holdings_at_shares_asof,
            bs.as_of AS bs_as_of,
            bs.currency AS bs_currency,
            bs.debt_total + coalesce(mb.debt, 0) AS debt,
            bs.preferred + coalesce(mb.preferred, 0) AS preferred,
-           bs.cash + coalesce(mb.cash, 0) AS cash,
+           -- cash already spent on SOL after the balance-sheet date would otherwise count twice
+           -- (subtracted as cash, added again as SOL); sales add their proceeds back
+           greatest(bs.cash + coalesce(mb.cash, 0) - coalesce(sp.spent, 0), 0) AS cash,
+           coalesce(sp.spent, 0) AS spent_after_bs,
            cost.avg_cost,
            cost.source AS cost_source,
            cost.as_of AS cost_as_of,
@@ -69,6 +73,13 @@ asof AS (
                  CASE s.source WHEN 'manual' THEN 0 WHEN 'sec' THEN 1 WHEN 'yfinance' THEN 2 ELSE 3 END
         LIMIT 1
     ) sh ON true
+    -- holdings on the date the share count refers to: a much larger balance now means the
+    -- count predates a capital raise (e.g. a PIPE that closed between filings)
+    LEFT JOIN LATERAL (
+        SELECT holding_balance FROM core.treasury_transactions t
+        WHERE t.entity_id = b.entity_id AND t.coin_id = 'solana' AND t.tx_date <= sh.as_of
+        ORDER BY t.tx_date DESC, t.holding_balance DESC LIMIT 1
+    ) hs ON true
     LEFT JOIN LATERAL (
         SELECT split_index FROM eq WHERE eq.ticker = b.ticker AND eq.session_date <= b.session_date
         ORDER BY eq.session_date DESC LIMIT 1
@@ -85,6 +96,14 @@ asof AS (
         WHERE ticker = b.ticker AND source = 'sec' AND available_at <= b.close_utc
         ORDER BY as_of DESC LIMIT 1
     ) bs ON true
+    LEFT JOIN LATERAL (
+        SELECT sum(coalesce(sign(t.holding_net_change) * abs(t.value_usd), t.holding_net_change * dp.price_usd)) AS spent
+        FROM core.treasury_transactions t
+        LEFT JOIN core.coin_prices dp
+          ON dp.coin_id = 'solana' AND dp.series = 'daily' AND dp.source_ts = t.tx_date::timestamp AT TIME ZONE 'UTC'
+        WHERE t.entity_id = b.entity_id AND t.coin_id = 'solana' AND t.tx_date > bs.as_of
+          AND t.available_at <= b.close_utc
+    ) sp ON true
     LEFT JOIN LATERAL (
         SELECT sum(value) FILTER (WHERE item = 'debt') AS debt,
                sum(value) FILTER (WHERE item = 'preferred') AS preferred,
@@ -125,16 +144,26 @@ asof AS (
 lvl AS (
     SELECT a.*,
            a.shares_reported * a.split_index_now / a.split_index_then AS shares,
-           a.close * a.shares_reported * a.split_index_now / a.split_index_then AS market_cap,
+           -- share count older than a 3x jump in holdings: market cap and everything per share is unknown
+           coalesce(a.holdings, 0) > 3 * a.holdings_at_shares_asof AS shares_stale,
+           CASE WHEN NOT coalesce(a.holdings, 0) > 3 * a.holdings_at_shares_asof
+                THEN a.close * a.shares_reported * a.split_index_now / a.split_index_then END AS market_cap,
            a.holdings * a.sol_usclose AS nav,
            (a.bs_currency = 'USD' AND a.bs_as_of >= a.session_date - 200) AS bs_usable
     FROM asof a
 ),
 val AS (
     SELECT l.*,
-           CASE WHEN l.bs_usable THEN l.market_cap + l.debt + l.preferred - l.cash END AS ev,
-           l.holdings / NULLIF(l.shares, 0) AS sps
+           -- a market cap under 0.15x the SOL held means the count still predates an issuance
+           (l.market_cap / NULLIF(l.nav, 0) < 0.15) AS share_count_implausible,
+           CASE WHEN l.market_cap / NULLIF(l.nav, 0) < 0.15 THEN NULL ELSE l.market_cap END AS mcap
     FROM lvl l
+),
+val2 AS (
+    SELECT v.*,
+           CASE WHEN v.bs_usable THEN v.mcap + v.debt + v.preferred - v.cash END AS ev,
+           CASE WHEN NOT v.shares_stale AND v.mcap IS NOT NULL THEN v.holdings / NULLIF(v.shares, 0) END AS sps
+    FROM val v
 ),
 ret AS (
     SELECT v.*,
@@ -146,13 +175,13 @@ ret AS (
            lag(v.shares, 63) OVER (PARTITION BY v.entity_id ORDER BY v.session_date) AS shares_63,
            lag(v.holdings, 63) OVER (PARTITION BY v.entity_id ORDER BY v.session_date) AS holdings_63,
            lag(v.sps, 63) OVER (PARTITION BY v.entity_id ORDER BY v.session_date) AS sps_63
-    FROM val v
+    FROM val2 v
 )
 SELECT
     entity_id, session_date, ticker, close, split_ratio, shares, shares_source, shares_as_of,
-    market_cap, debt, preferred, cash, bs_as_of, ev, holdings, holdings_as_of, sol_usclose, nav,
+    mcap, debt, preferred, cash, bs_as_of, ev, holdings, holdings_as_of, sol_usclose, nav,
     CASE WHEN mnav_raw BETWEEN 0.05 AND 20 THEN mnav_raw END,
-    CASE WHEN nav > 0 THEN market_cap / nav END,
+    CASE WHEN nav > 0 THEN mcap / nav END,
     sps, avg_cost, cost_source, cost_as_of,
     -- below half coverage the cost basis is not estimated (plan 13: show N/A)
     CASE WHEN cost_coverage >= 0.5 THEN 1 - avg_cost / NULLIF(sol_usclose, 0) END,
@@ -181,6 +210,9 @@ SELECT
         'bs_missing_tags', bs_missing_tags,
         'mnav_out_of_range', CASE WHEN mnav_raw NOT BETWEEN 0.05 AND 20 THEN round(mnav_raw, 3) END,
         'ev_nonpositive', CASE WHEN bs_usable AND ev <= 0 THEN true END,
+        'shares_predate_raise', CASE WHEN shares_stale THEN true END,
+        'share_count_implausible', CASE WHEN share_count_implausible THEN true END,
+        'cash_spent_on_sol', CASE WHEN spent_after_bs <> 0 THEN round(spent_after_bs) END,
         'cg_m_nav', cg_m_nav
     ))
 FROM ret

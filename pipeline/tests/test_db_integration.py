@@ -207,7 +207,7 @@ def test_build_computes_asof_metrics(conn):
             "shares_history",
             {"ticker": "DFDV"},
             200,
-            [{"date": "2025-04-01", "shares": 1000000}],
+            [{"date": "2025-04-08", "shares": 2000000}],
             now,
         )
         run.record("coingecko", "/coins/solana/market_chart/range", {"interval": "hourly"}, 200, sol, now)
@@ -221,9 +221,10 @@ def test_build_computes_asof_metrics(conn):
            FROM mart.features_daily WHERE ticker = 'DFDV' AND session_date = '2025-04-10'"""
     ).fetchone()
     close, shares, s, h, nav, ev, mnav, mnav_mcap, cost, cushion, r_px = row
-    assert (float(close), float(shares), float(s), float(h)) == (12.0, 1e6, 120.0, 1e6)
-    assert float(nav) == 120e6 and float(ev) == 12e6 + 2e6 - 1e6
-    assert abs(float(mnav) - 13e6 / 120e6) < 1e-12 and abs(float(mnav_mcap) - 0.1) < 1e-12
+    assert (float(close), float(shares), float(s), float(h)) == (12.0, 2e6, 120.0, 1e6)
+    # the $1M of cash was spent on the 2025-04-07 purchase (after the balance sheet): cash counts as 0
+    assert float(nav) == 120e6 and float(ev) == 24e6 + 2e6 - 0
+    assert abs(float(mnav) - 26e6 / 120e6) < 1e-12 and abs(float(mnav_mcap) - 0.2) < 1e-12
     assert float(cost) == 100.0 and abs(float(cushion) - (1 - 100 / 120)) < 1e-12
     assert abs(r_px - math.log(12 / 11)) < 1e-12
     # the purchase announced 2025-04-07 is not visible before the next session opens
