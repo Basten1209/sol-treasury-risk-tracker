@@ -21,6 +21,14 @@
 #                  Digital assets are never cash.
 #   lst.stake_pool Sanctum SPL stake pool account; read with
 #                  scripts/probe_lst_rpc.py (rate = total_lamports / pool_token_supply)
+#   crypto_xbrl    how to read SEC XBRL crypto-asset facts (docs/analysis-plan.md B):
+#                  units_are_sol = CryptoAssetNumberOfUnits counts SOL, so it can
+#                  update holdings at quarter ends (CoinGecko can lag); locked_tags =
+#                  USD tags whose share of CryptoAssetFairValue is locked SOL.
+#                  Cost basis is used only when fair value / (SOL units x SOL) is
+#                  near 1, i.e. the reported crypto is SOL.
+#   manual_crypto  quarter-end facts read from 10-Q/10-K text when the XBRL tag is
+#                  missing or mislabeled (loaded into core.crypto_asset_facts)
 #   null           not verified yet
 
 version: 1
@@ -117,6 +125,33 @@ companies:
       preferred_tags: []   # PreferredStockValue is par value ($2), not liquidation value
       cash_tags: [CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents]
     manual_balance_sheet: []
+    crypto_xbrl:
+      units_are_sol: true
+      locked_tags: []
+    # companyfacts files UPXI's historical cost total under CryptoAssetFairValue for
+    # 2026-06-30 and 2026-09-30 and has no CryptoAssetCost; Note 4 of each filing gives it.
+    manual_crypto:
+      - tag: CryptoAssetCost
+        unit: USD
+        as_of: 2026-06-30
+        value: 360254544
+        filed: 2026-09-17
+        source_url: https://www.sec.gov/Archives/edgar/data/1775194/000147793226005668/upxi_10k.htm
+        note: Note 4, historical cost of 2,340,150 SOL (liquid, locked, staking revenue, convertible note)
+      - tag: CryptoAssetCost
+        unit: USD
+        as_of: 2026-09-30
+        value: 360554834
+        filed: 2026-11-10
+        source_url: https://www.sec.gov/Archives/edgar/data/1775194/000147793226006820/upxi_10q.htm
+        note: Note 4, historical cost of 2,348,519 SOL
+      - tag: CryptoAssetNumberOfRestrictedUnits
+        unit: sol
+        as_of: 2026-09-30
+        value: 714833
+        filed: 2026-11-10
+        source_url: https://www.sec.gov/Archives/edgar/data/1775194/000147793226006820/upxi_10q.htm
+        note: Note 4, locked SOL - 228,435 bought at a discount, 486,398 acquired through convertible notes (unlocks through January 2028)
     xstock: null
     lst: null
 
@@ -139,6 +174,9 @@ companies:
       preferred_tags: []
       cash_tags: [CashAndCashEquivalentsAtCarryingValue]
     manual_balance_sheet: []
+    crypto_xbrl:
+      units_are_sol: true
+      locked_tags: [CryptoAssetFairValueRestricted]
     xstock:
       symbol: HSDTx
       coingecko_id: helius-medical-technologies-xstock
@@ -165,6 +203,9 @@ companies:
       preferred_tags: []
       cash_tags: [CashAndCashEquivalentsAtCarryingValue]
     manual_balance_sheet: []
+    crypto_xbrl:
+      units_are_sol: true
+      locked_tags: []
     xstock: null
     lst: null
 

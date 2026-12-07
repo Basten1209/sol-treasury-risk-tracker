@@ -1,4 +1,5 @@
-"""Load config/companies.yaml into core.companies and core.manual_balance_sheet."""
+"""Load config/companies.yaml into core.companies, core.manual_balance_sheet and the manual
+rows of core.crypto_asset_facts."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ REQUIRED = ("ticker", "entity_id", "cg_symbol", "name", "cohort", "balance_sheet
 BALANCE_SHEET_KEYS = ("taxonomy", "currency", "debt_tags", "preferred_tags", "cash_tags")
 MANUAL_ITEMS = {"debt", "preferred", "cash"}
 MANUAL_KEYS = ("item", "label", "value", "currency", "as_of", "filed", "source_url")
+MANUAL_CRYPTO_KEYS = ("tag", "unit", "as_of", "value", "filed", "source_url", "note")
 ENTERED_BY = "config/companies.yaml"
 
 
@@ -41,6 +43,15 @@ def load_config(path: Path) -> list[dict[str, Any]]:
                 errors.append(f"{who}: manual item must be one of {sorted(MANUAL_ITEMS)}")
             if not str(m.get("source_url", "")).startswith("https://"):
                 errors.append(f"{who}: manual_balance_sheet source_url must be an https URL")
+        for m in c.get("manual_crypto") or []:
+            errors += [f"{who}: manual_crypto entry missing {k}" for k in MANUAL_CRYPTO_KEYS if k not in m]
+            if not str(m.get("tag", "")).startswith("CryptoAsset"):
+                errors.append(f"{who}: manual_crypto tag must be a us-gaap CryptoAsset* tag")
+            if not str(m.get("source_url", "")).startswith("https://"):
+                errors.append(f"{who}: manual_crypto source_url must be an https URL")
+        xb = c.get("crypto_xbrl")
+        if xb is not None and not isinstance(xb.get("locked_tags", []), list):
+            errors.append(f"{who}: crypto_xbrl.locked_tags must be a list")
         lst = c.get("lst") or {}
         if lst.get("stake_pool") and not lst.get("stake_pool_program"):
             errors.append(f"{who}: lst.stake_pool needs stake_pool_program")
@@ -62,7 +73,7 @@ def _json_safe(value: Any) -> Any:
 
 def upsert(conn: psycopg.Connection, companies: list[dict[str, Any]]) -> dict[str, int]:
     """Insert or update companies and their manual balance-sheet items in one transaction."""
-    manual_rows = 0
+    manual_rows = crypto_rows = 0
     with conn.transaction():
         for c in companies:
             xstock = c.get("xstock") or {}
@@ -126,4 +137,26 @@ def upsert(conn: psycopg.Connection, companies: list[dict[str, Any]]) -> dict[st
                     ),
                 )
                 manual_rows += 1
-    return {"companies": len(companies), "manual_balance_sheet": manual_rows}
+            for m in c.get("manual_crypto") or []:
+                conn.execute(
+                    """
+                    INSERT INTO core.crypto_asset_facts (
+                        ticker, source, tag, unit, period_end, value, form, filed_at, source_url, note)
+                    VALUES (%s, 'manual', %s, %s, %s, %s, NULL, %s, %s, %s)
+                    ON CONFLICT (ticker, source, tag, unit, period_end) DO UPDATE SET
+                        value = EXCLUDED.value, filed_at = EXCLUDED.filed_at,
+                        source_url = EXCLUDED.source_url, note = EXCLUDED.note
+                    """,
+                    (
+                        c["ticker"],
+                        m["tag"],
+                        m["unit"],
+                        m["as_of"],
+                        m["value"],
+                        m["filed"],
+                        m["source_url"],
+                        m["note"],
+                    ),
+                )
+                crypto_rows += 1
+    return {"companies": len(companies), "manual_balance_sheet": manual_rows, "manual_crypto": crypto_rows}

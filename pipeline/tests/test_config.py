@@ -40,3 +40,25 @@ def test_validation_reports_problems(tmp_path):
     assert "duplicate ticker" in msg
     assert "cohort must be one of" in msg
     assert "balance_sheet missing taxonomy" in msg
+
+
+def test_manual_crypto_entries_need_a_source(tmp_path):
+    import yaml
+
+    from datrisk import companies as comp
+    from datrisk import settings
+
+    cfg = yaml.safe_load(settings.COMPANIES_YAML.read_text())
+    upxi = next(c for c in cfg["companies"] if c["ticker"] == "UPXI")
+    assert all(m["source_url"].startswith("https://www.sec.gov/") for m in upxi["manual_crypto"])
+    upxi["manual_crypto"][0]["source_url"] = "http://example.com"
+    del upxi["manual_crypto"][1]["note"]
+    bad = tmp_path / "companies.yaml"
+    bad.write_text(yaml.safe_dump(cfg))
+    try:
+        comp.load_config(bad)
+    except ValueError as e:
+        assert "manual_crypto source_url must be an https URL" in str(e)
+        assert "manual_crypto entry missing note" in str(e)
+    else:
+        raise AssertionError("invalid manual_crypto accepted")

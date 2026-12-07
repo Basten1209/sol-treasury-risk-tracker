@@ -23,6 +23,7 @@ READABLE_CORE = (
     "onchain_ohlcv",
     "lst_exchange_rates",
     "market_snapshots",
+    "crypto_asset_facts",
 )
 
 

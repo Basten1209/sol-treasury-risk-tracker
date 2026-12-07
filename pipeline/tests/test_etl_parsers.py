@@ -259,3 +259,35 @@ def test_companyfacts_missing_tag_counts_as_zero():
     ][0]
     assert bs["debt_total"] == 0 and bs["preferred"] == 0 and bs["cash"] == 5e6
     assert bs["xbrl_tags"].obj["ConvertibleDebtNoncurrent"] is None
+
+
+def test_companyfacts_crypto_asset_facts_per_unit_and_first_filing():
+    fact = lambda end, val, filed: {
+        "end": end,
+        "val": val,
+        "filed": filed,
+        "form": "10-Q",
+        "accn": "0001-26-2",
+    }
+    payload = {
+        "facts": {
+            "us-gaap": {
+                "CryptoAssetCost": {"units": {"USD": [fact("2026-03-31", 449.8e6, "2026-05-15"),
+                                                      fact("2026-03-31", 450e6, "2026-08-14")]}},
+                "CryptoAssetNumberOfUnits": {"units": {"item": [fact("2026-03-31", 2071127, "2026-05-15")],
+                                                       "USDC/USDT": [fact("2026-03-31", 5, "2026-05-15")]}},
+                "CryptoAssetPurchase": {"units": {"USD": [{"start": "2026-01-01", **fact("2026-03-31", 1, "2026-05-15")}]}},
+            }
+        }
+    }  # fmt: skip
+    rows = etl.parse(req("sec", "data.sec.gov/api/xbrl/companyfacts/CIK0001805526.json", payload), Ctx)
+    crypto = {(r["tag"], r["unit"]): r for r in rows["core.crypto_asset_facts"]}
+    assert set(crypto) == {
+        ("CryptoAssetCost", "USD"),
+        ("CryptoAssetNumberOfUnits", "item"),
+        ("CryptoAssetNumberOfUnits", "USDC/USDT"),
+    }  # duration facts and untracked tags are skipped
+    cost = crypto[("CryptoAssetCost", "USD")]
+    assert cost["value"] == 449.8e6 and cost["filed_at"] == dt.date(2026, 5, 15)  # first filing wins
+    assert cost["source"] == "sec" and cost["period_end"] == dt.date(2026, 3, 31)
+    assert cost["source_url"].startswith("https://www.sec.gov/Archives/edgar/data/1805526/")

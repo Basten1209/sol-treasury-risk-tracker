@@ -299,6 +299,18 @@ def parse_onchain_ohlcv(req: Request, m: re.Match, ctx: Context) -> Rows:
 # ---------------------------------------------------------------------- SEC
 
 
+# Instant crypto-asset facts kept per quarter end (ASU 2023-08 disclosures; docs/analysis-plan.md B).
+CRYPTO_TAGS = (
+    "CryptoAssetCost",
+    "CryptoAssetCostRestricted",
+    "CryptoAssetFairValue",
+    "CryptoAssetFairValueRestricted",
+    "CryptoAssetFairValueNoncurrent",
+    "CryptoAssetNumberOfUnits",
+    "CryptoAssetNumberOfRestrictedUnits",
+)
+
+
 def _first_reports(units: dict[str, list[dict]], unit: str) -> dict[str, dict]:
     """Per balance-sheet date, the fact from the earliest filing that reported it."""
     out: dict[str, dict] = {}
@@ -370,7 +382,29 @@ def parse_companyfacts(req: Request, m: re.Match, ctx: Context) -> Rows:
         for end, f in _first_reports(shares, "shares").items()
         if f["val"] > 0
     ]
-    return {"core.balance_sheet": bs_rows, "core.shares_outstanding": share_rows}
+    crypto_rows = [
+        {
+            "ticker": cfg["ticker"],
+            "source": "sec",
+            "tag": tag,
+            "unit": unit,
+            "period_end": dt.date.fromisoformat(end),
+            "value": f["val"],
+            "form": f["form"],
+            "filed_at": dt.date.fromisoformat(f["filed"]),
+            "source_url": _filing_url(cik, f["accn"]),
+            "note": None,
+            "raw_id": req.raw_id,
+        }
+        for tag in CRYPTO_TAGS
+        for unit in ((facts.get("us-gaap") or {}).get(tag) or {}).get("units") or {}
+        for end, f in _first_reports(facts["us-gaap"][tag]["units"], unit).items()
+    ]
+    return {
+        "core.balance_sheet": bs_rows,
+        "core.shares_outstanding": share_rows,
+        "core.crypto_asset_facts": crypto_rows,
+    }
 
 
 # ----------------------------------------------------------------- yfinance
@@ -538,6 +572,7 @@ CONFLICT_KEYS = {
     "core.equity_prices_daily": ("ticker", "session_date"),
     "core.shares_outstanding": ("ticker", "as_of", "source"),
     "core.balance_sheet": ("ticker", "as_of", "source"),
+    "core.crypto_asset_facts": ("ticker", "source", "tag", "unit", "period_end"),
     "core.coin_prices": ("coin_id", "series", "source_ts"),
     "core.coin_ohlc_daily": ("coin_id", "day"),
     "core.onchain_ohlcv": ("network", "pool_address", "token_mint", "timeframe", "ts"),

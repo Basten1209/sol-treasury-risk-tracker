@@ -17,6 +17,10 @@ SET available_at = mart.next_open_after(filed_at)
 WHERE source = 'sec' AND filed_at IS NOT NULL
   AND available_at IS DISTINCT FROM mart.next_open_after(filed_at);
 
+UPDATE core.crypto_asset_facts
+SET available_at = mart.next_open_after(filed_at)
+WHERE available_at IS DISTINCT FROM mart.next_open_after(filed_at);
+
 -- yfinance share history: dated counts, usable from the next session after that date.
 UPDATE core.shares_outstanding s
 SET available_at = mart.next_open_after(s.as_of)
