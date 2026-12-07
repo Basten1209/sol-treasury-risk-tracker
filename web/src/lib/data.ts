@@ -427,7 +427,46 @@ export async function getStress(): Promise<Stress | null> {
 
 export type BacktestRow = { variant: string; horizon: number; wql: number; mase: number; coverage_80: number; n: number };
 
+/** One arm of `datrisk experiment --kind sol` (LightGBM SOL model, expanding-window CV). */
+export type SolArm = {
+  arm: string;
+  target: string;
+  added: string[];
+  loss: Record<string, number>;
+  mean_loss: number;
+  vs_market_pct: number;
+  folds_better_than_market: number;
+  holdout_vs_market_pct: number;
+  vs_rw_pct: Record<string, number>;
+};
+
+/** One arm and horizon of `datrisk experiment --kind dat` (Chronos-2, SOL path known). */
+export type DatArm = {
+  arm: string;
+  target: string;
+  past: string[];
+  known: string[];
+  horizon: number;
+  wql: number;
+  mae: number;
+  coverage_80: number;
+  n: number;
+  vs_production: number | null;
+  ci_lo: number | null;
+  ci_hi: number | null;
+  /** vs Chronos-2 alone (production until 2026-12-07); absent in earlier runs */
+  vs_chronos?: number | null;
+  ci2_lo?: number | null;
+  ci2_hi?: number | null;
+};
+
+export type Experiments = {
+  sol: { created_at: string; origin: string; folds: { start: string }[]; selected: string[]; selection_folds: number; arms: SolArm[] } | null;
+  dat: { created_at: string; origin: string; origins: number; arms: DatArm[] } | null;
+};
+
 export type Methodology = {
+  experiments: Experiments;
   build: Build | null;
   solModel: { origin: string; metrics: Record<string, unknown>; config: Record<string, unknown> } | null;
   backtest: { created_at: string; config: Record<string, unknown>; rows: BacktestRow[] } | null;
@@ -441,7 +480,7 @@ export async function getMethodology(): Promise<Methodology | null> {
   "use cache";
   cacheLife("dashboard");
   if (!hasDatabase()) return null;
-  const [build, sol, bt, live, fc, validation, stats] = await Promise.all([
+  const [build, sol, bt, live, fc, validation, stats, exps] = await Promise.all([
     latestBuild(),
     query<{ origin: string; metrics: Record<string, unknown>; config: Record<string, unknown> }>(
       `SELECT origin::text AS origin, metrics, config FROM ml.model_runs WHERE stage = 'sol_quantiles'
@@ -458,7 +497,33 @@ export async function getMethodology(): Promise<Methodology | null> {
     query<{ n: number }>(`SELECT count(DISTINCT origin)::int AS n FROM ml.dat_forecasts`),
     validationRows(),
     analysisStats(),
+    query<{ kind: "sol" | "dat"; created_at: string; origin: string; config: Record<string, unknown>; results: Record<string, unknown> }>(
+      `SELECT DISTINCT ON (kind) kind, created_at::text AS created_at, origin::text AS origin, config, results
+       FROM ml.experiments ORDER BY kind, created_at DESC`,
+    ).catch(() => []),  // before migration 007
   ]);
+  const solExp = exps.find((e) => e.kind === "sol");
+  const datExp = exps.find((e) => e.kind === "dat");
+  const experiments: Experiments = {
+    sol: solExp
+      ? {
+          created_at: solExp.created_at,
+          origin: solExp.origin,
+          folds: (solExp.results.folds as { start: string }[]) ?? [],
+          selected: (solExp.results.selected as string[]) ?? [],
+          selection_folds: Number(solExp.results.selection_folds ?? 0),
+          arms: (solExp.results.summary as SolArm[]) ?? [],
+        }
+      : null,
+    dat: datExp
+      ? {
+          created_at: datExp.created_at,
+          origin: datExp.origin,
+          origins: ((datExp.config.origins as string[]) ?? []).length,
+          arms: (datExp.results.summary as DatArm[]) ?? [],
+        }
+      : null,
+  };
   let backtest: Methodology["backtest"] = null;
   if (bt[0]) {
     const rows = await query<BacktestRow>(
@@ -469,6 +534,7 @@ export async function getMethodology(): Promise<Methodology | null> {
     backtest = { created_at: bt[0].created_at, config: bt[0].config, rows };
   }
   return {
+    experiments,
     build,
     solModel: sol[0] ?? null,
     backtest,

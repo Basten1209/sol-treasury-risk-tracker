@@ -219,9 +219,11 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
           title="SOL scenarios, next 20 sessions"
           subtitle={
             <>
-              Chronos-2 share-price quantiles conditioned on each SOL path, from the {fc.origin} close ({fc.model_ver}). In the
-              backtest these conditional forecasts are much more accurate when the SOL path is right (oracle) than a random walk,
-              so read them as &ldquo;if SOL does X&rdquo;, not as a prediction of SOL. See <Link href="/methodology" className="underline">Methodology</Link>.
+              Share-price quantiles conditioned on each SOL path, from the {fc.origin} close ({fc.model_ver}):{" "}
+              {fc.model_ver.includes("+beta") ? "Chronos-2 averaged with a β line (last price + β × the SOL path)" : "Chronos-2"}. In the
+              backtest these conditional forecasts are much more
+              accurate when the SOL path is right than a random walk, so read them as &ldquo;if SOL does X&rdquo;, not as a
+              prediction of SOL. See <Link href="/methodology#experiments" className="underline">Methodology</Link>.
             </>
           }
         >

@@ -23,9 +23,12 @@ export default async function StressPage() {
       <section className="space-y-2">
         <h1 className="text-2xl font-semibold tracking-tight">Stress test: what if SOL moves?</h1>
         <p className="max-w-3xl text-sm text-muted">
-          Each cell is the median 20-session share price change forecast by Chronos-2 when SOL follows a straight path (in
-          log terms) to the column&apos;s level, from ${solOrigin.toFixed(2)} at the {data.origin} close. The small line is
-          the median mNAV at the end of the path. Debt does not fall with SOL, so mNAV usually rises when SOL falls.
+          Each cell is the median 20-session share price change when SOL follows a straight path (in log terms) to the
+          column&apos;s level, from ${solOrigin.toFixed(2)} at the {data.origin} close.{" "}
+          {data.model_ver.includes("+beta")
+            ? "The forecast averages Chronos-2 with a β line (last price + β × the SOL move), which beat Chronos-2 alone in the backtest."
+            : "The forecast is from Chronos-2."}{" "}
+          The small line is the median mNAV at the end of the path. Debt does not fall with SOL, so mNAV usually rises when SOL falls.
         </p>
       </section>
 

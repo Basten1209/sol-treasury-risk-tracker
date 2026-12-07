@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ExperimentTables } from "@/components/experiments";
 import { NoData } from "@/components/no-data";
 import { Card } from "@/components/ui";
 import { getMethodology, type ValidationRow } from "@/lib/data";
@@ -19,6 +20,8 @@ const VARIANT_LABEL: Record<string, string> = {
   past_cov_onchain: "6. 3 + Solana network activity",
   oracle_onchain: "7. 5 + Solana network activity",
   oracle_onchain_known: "8. 5 + the activity that actually happened (upper bound)",
+  beta_line: "9. β line: last price + β × the SOL path that happened",
+  blend: "10. Average of 5 and 9 (published forecasts)",
 };
 
 const METRICS: [string, string, string][] = [
@@ -77,7 +80,7 @@ function pct(v: unknown) {
 export default async function MethodologyPage() {
   const data = await getMethodology();
   if (!data) return <NoData />;
-  const { build, solModel, backtest, live, validation, stats } = data;
+  const { build, solModel, backtest, live, validation, stats, experiments } = data;
   const adoption = stats.risk_adoption as Adoption | undefined;
   const betas = stats.beta_estimators as BetaStats | undefined;
   const costs = ((stats.cost_check as CostCheck[] | undefined) ?? []).filter((c) => c.usable);
@@ -88,7 +91,9 @@ export default async function MethodologyPage() {
   const horizons = [...new Set(backtest?.rows.map((r) => r.horizon) ?? [])];
   const row = (v: string, h: number) => backtest?.rows.find((r) => r.variant === v && r.horizon === h);
   const h20 = (v: string) => row(v, 20)?.wql;
-  const gap = h20("random_walk") && h20("oracle") ? 1 - (h20("oracle") as number) / (h20("random_walk") as number) : null;
+  const best = h20("blend") != null ? "blend" : "oracle";
+  const gap = h20("random_walk") && h20(best) ? 1 - (h20(best) as number) / (h20("random_walk") as number) : null;
+  const blendGain = h20("blend") && h20("oracle") ? 1 - (h20("blend") as number) / (h20("oracle") as number) : null;
 
   return (
     <div className="space-y-6">
@@ -247,6 +252,13 @@ export default async function MethodologyPage() {
               Knowing the SOL path cuts the 20-session error by <strong>{(gap * 100).toFixed(0)}%</strong> against a random walk.
               Forecasting the price without knowing SOL does not beat the random walk, and assuming SOL stays flat makes the
               80% band far too narrow. That is why the dashboard shows forecasts per SOL scenario.
+              {blendGain != null && (
+                <>
+                  {" "}
+                  Averaging Chronos-2 with the β line lowers the 20-session error by a further {(blendGain * 100).toFixed(0)}%; the
+                  published forecasts use that average (see the experiments below).
+                </>
+              )}
             </p>
           )}
           <div className="-mx-4 overflow-x-auto sm:mx-0">
@@ -264,7 +276,7 @@ export default async function MethodologyPage() {
               </thead>
               <tbody>
                 {Object.keys(VARIANT_LABEL).map((v) => (
-                  <tr key={v} className={`border-b border-border/60 last:border-0 ${v === "oracle" ? "font-medium" : ""}`}>
+                  <tr key={v} className={`border-b border-border/60 last:border-0 ${v === best ? "font-medium" : ""}`}>
                     <td className="py-2 pl-4 pr-2 sm:pl-0">{VARIANT_LABEL[v]}</td>
                     {horizons.map((h) => {
                       const r = row(v, h);
@@ -316,8 +328,19 @@ export default async function MethodologyPage() {
           </table>
           <p className="mt-2 text-xs text-muted">
             Pinball loss of the SOL log return, lower is better. Each quantile uses whichever model won. Network activity (DefiLlama: DEX
-            volume, chain fees, stablecoin supply, TVL in SOL) is from the previous complete UTC day.
+            volume momentum, 30-day changes of stablecoin supply and TVL in SOL) is from the previous complete UTC day; fee momentum was
+            dropped after the experiments below.
           </p>
+        </Card>
+      )}
+
+      {(experiments.sol || experiments.dat) && (
+        <Card
+          title="Experiments: which covariates, in which form, which target"
+          subtitle="Each variant is scored the same way as production. Nothing changes in production unless a variant wins by more than the noise."
+        >
+          <div id="experiments" className="scroll-mt-20" />
+          <ExperimentTables experiments={experiments} />
         </Card>
       )}
 

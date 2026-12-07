@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { NoData } from "@/components/no-data";
 import { TimeChart } from "@/components/time-chart";
 import { Card, Stat } from "@/components/ui";
@@ -123,7 +124,8 @@ export default async function OnchainPage() {
             <strong>In the SOL model.</strong> Activity momentum, stablecoin growth and TVL in SOL terms were added to LightGBM. In
             cross-validation its median pinball loss went from {loss("lgbm_0.5")} to {loss("lgbm_onchain_0.5")} (
             {gain(cv["lgbm_0.5"], cv["lgbm_onchain_0.5"])}), but the random walk is still lower ({loss("rw_0.5")}), so SOL scenarios keep
-            using the random walk.
+            using the random walk. In the <Link href="/methodology#experiments" className="underline">ablation</Link>, fee momentum and every
+            year-over-year form made the model worse, so the model now uses DEX momentum, stablecoin growth and TVL in SOL only.
           </p>
           <p>
             <strong>In the Chronos-2 share-price forecast.</strong> Given the SOL path, adding activity as past covariates changed the
@@ -133,7 +135,7 @@ export default async function OnchainPage() {
                 , and even the activity that actually happened, given as known future values, gave {bt.oracle_onchain_known.toFixed(4)}
               </>
             )}
-            . {evidence.production?.onchain_covariates ? "The latest forecasts use it." : "So the published forecasts do not use it; the weekly backtest re-checks."}
+            . Year-over-year and 30-day forms did no better. {evidence.production?.onchain_covariates ? "The latest forecasts use it." : "So the published forecasts do not use it; the weekly backtest re-checks."}
           </p>
         </div>
       </Card>
