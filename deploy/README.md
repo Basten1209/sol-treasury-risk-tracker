@@ -43,6 +43,23 @@ Repository secrets (Settings → Secrets and variables → Actions), set by the 
 Schedules start once the workflow is on the default branch. `workflow_dispatch`
 runs a job by hand (`daily-close`, `crypto-refresh`, `pool-minute`, `weekly`, `backfill`).
 
+**If the schedule does not fire.** On 2026-12-07 GitHub created no scheduled run for this
+repository for over six hours (from the first push at 04:07 UTC), although the workflow was
+active, the cron syntax valid, manual runs succeeded and GitHub reported no incident;
+disabling and re-enabling the workflow did not help. As a fallback, a launchd agent on a Mac
+dispatches the same jobs through the `gh` CLI's existing login:
+
+```bash
+python3 scripts/dispatch_fallback.py --dry-run     # what is due and not yet dispatched
+python3 scripts/dispatch_fallback.py --install     # every 5 minutes; catches up after sleep
+python3 scripts/dispatch_fallback.py --uninstall
+tail ~/Library/Logs/datrisk-dispatch.log
+```
+
+It mirrors the cron table, dispatches each job at most once per due time, and stops by itself
+once GitHub's schedule produces a run. It needs the Mac to be awake; a missed run is sent at
+the next wake-up.
+
 ## 3. Vercel (dashboard)
 
 1. Import the GitHub repository in Vercel and set **Root Directory** to `web`.
