@@ -16,6 +16,9 @@ const VARIANT_LABEL: Record<string, string> = {
   past_cov: "3. + past covariates (mNAV, β, volume)",
   sol_forecast: "4. + SOL along the model's median path (flat)",
   oracle: "5. Oracle: + the SOL path that actually happened",
+  past_cov_onchain: "6. 3 + Solana network activity",
+  oracle_onchain: "7. 5 + Solana network activity",
+  oracle_onchain_known: "8. 5 + the activity that actually happened (upper bound)",
 };
 
 const METRICS: [string, string, string][] = [
@@ -79,7 +82,9 @@ export default async function MethodologyPage() {
   const betas = stats.beta_estimators as BetaStats | undefined;
   const costs = ((stats.cost_check as CostCheck[] | undefined) ?? []).filter((c) => c.usable);
   const nEff = validation.find((r) => r.measure === "mNAV (EV)" && r.target === "maxdd_20")?.n_eff;
-  const m = (solModel?.metrics ?? {}) as Record<string, number | Record<string, boolean>>;
+  const m = (solModel?.metrics ?? {}) as Record<string, number | Record<string, string | boolean>>;
+  const choice = (m.choice ?? {}) as Record<string, string>;
+  const MODEL_LABEL: Record<string, string> = { rw: "random walk", lgbm: "LightGBM", lgbm_onchain: "LightGBM + activity" };
   const horizons = [...new Set(backtest?.rows.map((r) => r.horizon) ?? [])];
   const row = (v: string, h: number) => backtest?.rows.find((r) => r.variant === v && r.horizon === h);
   const h20 = (v: string) => row(v, 20)?.wql;
@@ -290,6 +295,7 @@ export default async function MethodologyPage() {
               <tr className="border-b border-border text-xs text-muted">
                 <th className="py-2 text-left font-medium">Quantile</th>
                 <th className="text-right font-medium">LightGBM</th>
+                <th className="text-right font-medium">+ network activity</th>
                 <th className="text-right font-medium">Random walk</th>
                 <th className="text-right font-medium">Used</th>
               </tr>
@@ -299,13 +305,19 @@ export default async function MethodologyPage() {
                 <tr key={a} className="border-b border-border/60 last:border-0">
                   <td className="py-1.5">q{Number(a) * 100}</td>
                   <td className="text-right">{Number(m[`lgbm_${a}`]).toFixed(4)}</td>
+                  <td className="text-right">{m[`lgbm_onchain_${a}`] == null ? "–" : Number(m[`lgbm_onchain_${a}`]).toFixed(4)}</td>
                   <td className="text-right">{Number(m[`rw_${a}`]).toFixed(4)}</td>
-                  <td className="text-right">{(m.use_lgbm as Record<string, boolean> | undefined)?.[a] ? "LightGBM" : "random walk"}</td>
+                  <td className="text-right">
+                    {choice[a] ? MODEL_LABEL[choice[a]] ?? choice[a] : (m.use_lgbm as Record<string, boolean> | undefined)?.[a] ? "LightGBM" : "random walk"}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
-          <p className="mt-2 text-xs text-muted">Pinball loss of the SOL log return, lower is better. Each quantile uses whichever model won.</p>
+          <p className="mt-2 text-xs text-muted">
+            Pinball loss of the SOL log return, lower is better. Each quantile uses whichever model won. Network activity (DefiLlama: DEX
+            volume, chain fees, stablecoin supply, TVL in SOL) is from the previous complete UTC day.
+          </p>
         </Card>
       )}
 

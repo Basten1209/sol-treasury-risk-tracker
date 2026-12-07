@@ -34,7 +34,7 @@ type Props = {
   markers?: ChartMarker[];
   baseline?: number;
   height?: number;
-  format?: "usd" | "ratio" | "sol" | "plain";
+  format?: "usd" | "ratio" | "sol" | "count" | "plain";
   intraday?: boolean;
 };
 
@@ -51,8 +51,9 @@ function cssColor(name: string): string {
 function formatter(format: Props["format"]) {
   return (p: number) => {
     const a = Math.abs(p);
-    if (format === "usd") return a >= 1e6 ? `$${(p / 1e6).toFixed(1)}M` : a >= 100 ? `$${p.toFixed(0)}` : `$${p.toFixed(2)}`;
-    if (format === "sol") return a >= 1e6 ? `${(p / 1e6).toFixed(2)}M` : a >= 1e3 ? `${(p / 1e3).toFixed(0)}K` : p.toFixed(0);
+    if (format === "usd")
+      return a >= 1e9 ? `$${(p / 1e9).toFixed(1)}B` : a >= 1e6 ? `$${(p / 1e6).toFixed(1)}M` : a >= 100 ? `$${p.toFixed(0)}` : `$${p.toFixed(2)}`;
+    if (format === "sol" || format === "count") return a >= 1e6 ? `${(p / 1e6).toFixed(2)}M` : a >= 1e3 ? `${(p / 1e3).toFixed(0)}K` : p.toFixed(0);
     if (format === "ratio") return `${p.toFixed(2)}×`;
     return p.toFixed(2);
   };

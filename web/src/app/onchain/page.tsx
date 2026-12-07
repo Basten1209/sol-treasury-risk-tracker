@@ -9,7 +9,11 @@ const lg = (v: number | null | undefined, digits = 1) => (v == null ? "–" : pc
 export default async function OnchainPage() {
   const data = await getOnchain();
   if (!data) return <NoData />;
-  const { xstock, lst, solMinute, solMinuteVolume, weekend, weekendStats: ws, lstYield } = data;
+  const { xstock, lst, solMinute, solMinuteVolume, weekend, weekendStats: ws, lstYield, activity, evidence } = data;
+  const cv = (evidence.sol_cv ?? {}) as Record<string, number>;
+  const bt = evidence.backtest;
+  const loss = (k: string) => (typeof cv[k] === "number" ? cv[k].toFixed(4) : "–");
+  const gain = (a: number | undefined, b: number | undefined) => (a && b ? `${b < a ? "−" : "+"}${Math.abs((b / a - 1) * 100).toFixed(0)}%` : "–");
   // a closure without an opening gap yet: computed at the last pipeline build while the market was closed
   const live = weekend.find((w) => w.actual_gap == null);
   const done = weekend.filter((w) => w.actual_gap != null);
@@ -94,6 +98,45 @@ export default async function OnchainPage() {
           </p>
         </Card>
       </div>
+
+      <Card
+        title="Solana network activity as a forecast input"
+        subtitle="Daily Solana DEX volume, chain fees, stablecoin supply and TVL from DefiLlama (7-day averages). Each day counts from 00:00 UTC of the next day, once it is complete. DefiLlama's active-address series is not used: its coverage changed in August 2026."
+      >
+        <div className="grid gap-4 md:grid-cols-2">
+          {(
+            [
+              ["dex_volume_usd", "DEX volume", "usd"],
+              ["chain_fees_usd", "Chain fees", "usd"],
+              ["tvl_usd", "TVL", "usd"],
+              ["stablecoins_usd", "Stablecoin supply", "usd"],
+            ] as const
+          ).map(([k, label, format]) => (
+            <div key={k}>
+              <div className="mb-1 text-xs text-muted">{label}</div>
+              <TimeChart format={format} height={160} lines={[{ name: label, color: "--accent-2", points: activity[k] ?? [] }]} />
+            </div>
+          ))}
+        </div>
+        <div className="mt-4 grid gap-3 text-sm lg:grid-cols-2">
+          <p>
+            <strong>In the SOL model.</strong> Activity momentum, stablecoin growth and TVL in SOL terms were added to LightGBM. In
+            cross-validation they lowered its median pinball loss {gain(cv["lgbm_0.5"], cv["lgbm_onchain_0.5"])} ({loss("lgbm_0.5")} →{" "}
+            {loss("lgbm_onchain_0.5")}), but the random walk is still lower ({loss("rw_0.5")}), so SOL scenarios keep using the random
+            walk.
+          </p>
+          <p>
+            <strong>In the Chronos-2 share-price forecast.</strong> Given the SOL path, adding activity as past covariates changed the
+            20-session error from {bt.oracle?.toFixed(4) ?? "–"} to {bt.oracle_onchain?.toFixed(4) ?? "–"}
+            {bt.oracle_onchain_known != null && (
+              <>
+                , and even the activity that actually happened, given as known future values, gave {bt.oracle_onchain_known.toFixed(4)}
+              </>
+            )}
+            . {evidence.production?.onchain_covariates ? "The latest forecasts use it." : "So the published forecasts do not use it; the weekly backtest re-checks."}
+          </p>
+        </div>
+      </Card>
 
       <Card
         title="Weekend signal: does DFDVx anticipate the Monday open?"

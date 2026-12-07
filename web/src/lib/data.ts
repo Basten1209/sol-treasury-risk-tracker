@@ -524,7 +524,15 @@ export type LstYield = {
   apy: number | null;
 };
 
+export type ActivityEvidence = {
+  sol_cv: Record<string, unknown> | null;
+  backtest: Record<string, number>;
+  production: { onchain_covariates?: boolean } | null;
+};
+
 export type Onchain = {
+  activity: Record<string, [string, number | null][]>;
+  evidence: ActivityEvidence;
   xstock: { daily: [string, number | null][]; equity: [string, number | null][]; hourly: [string, number | null][]; lastTs: string | null };
   lst: { symbol: string; mint: string; stake_pool: string; rate: number; epoch: number; observed_at: string; ticker: string }[];
   solMinute: [string, number | null][];
@@ -541,7 +549,7 @@ export async function getOnchain(): Promise<Onchain | null> {
   const [cfg] = await query<{ pool: string | null; mint: string | null }>(
     `SELECT xstock_pool AS pool, xstock_mint AS mint FROM core.companies WHERE ticker = 'DFDV'`,
   );
-  const [daily, equity, hourly, lst, minute, weekend, stats] = await Promise.all([
+  const [daily, equity, hourly, lst, minute, weekend, stats, activity, solCv, bt, prod] = await Promise.all([
     query<{ t: string; c: number }>(
       `SELECT (ts AT TIME ZONE 'UTC')::date::text AS t, c::float8 AS c FROM core.onchain_ohlcv
        WHERE pool_address = $1 AND token_mint = $2 AND timeframe = 'day' ORDER BY ts`,
@@ -580,8 +588,33 @@ export async function getOnchain(): Promise<Onchain | null> {
        ORDER BY w.last_session DESC`,
     ),
     analysisStats(),
+    query<{ metric: string; points: [string, number | null][] }>(
+      `SELECT metric, json_agg(json_build_array(day::text, v) ORDER BY day) AS points
+       FROM (SELECT metric, day,
+                    avg(value) OVER (PARTITION BY metric ORDER BY day ROWS BETWEEN 6 PRECEDING AND CURRENT ROW)::float8 AS v
+             FROM core.chain_metrics_daily WHERE chain = 'solana') x
+       WHERE day > (SELECT max(day) FROM core.chain_metrics_daily) - 730
+       GROUP BY metric`,
+    ),
+    query<{ metrics: Record<string, unknown> }>(
+      `SELECT metrics FROM ml.model_runs WHERE stage = 'sol_quantiles' ORDER BY created_at DESC LIMIT 1`,
+    ),
+    query<{ variant: string; wql: number }>(
+      `SELECT variant, wql FROM ml.backtest_metrics
+       WHERE eval_id = (SELECT model_run_id FROM ml.model_runs WHERE stage = 'backtest' ORDER BY created_at DESC LIMIT 1)
+         AND ticker = 'ALL' AND horizon = 20`,
+    ),
+    query<{ config: { onchain_covariates?: boolean } }>(
+      `SELECT config FROM ml.model_runs WHERE stage = 'dat_scenarios' ORDER BY created_at DESC LIMIT 1`,
+    ),
   ]);
   return {
+    activity: Object.fromEntries(activity.map((a) => [a.metric, a.points])),
+    evidence: {
+      sol_cv: solCv[0]?.metrics ?? null,
+      backtest: Object.fromEntries(bt.map((r) => [r.variant, r.wql])),
+      production: prod[0]?.config ?? null,
+    },
     xstock: {
       daily: daily.map((r) => [r.t, r.c]),
       equity: equity.map((r) => [r.t, r.c]),
