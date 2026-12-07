@@ -245,3 +245,18 @@ def test_build_computes_asof_metrics(conn):
     ).fetchone()[0]
     assert float(first) == 1e6
     assert conn.execute("SELECT status FROM ops.builds").fetchone()[0] == "published"
+
+
+def test_alive_reconnects_after_the_server_ends_the_connection(db_url, monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    with (
+        psycopg.connect(db_url, autocommit=True) as victim,
+        psycopg.connect(db_url, autocommit=True) as admin,
+    ):
+        pid = victim.info.backend_pid
+        admin.execute("SELECT pg_terminate_backend(%s)", (pid,))  # what a suspended Neon compute does
+        with settings.alive(victim) as db:
+            assert db is not victim
+            assert db.execute("SELECT 1").fetchone()[0] == 1
+        with settings.alive(admin) as db:
+            assert db is admin

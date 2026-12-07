@@ -8,7 +8,13 @@ secrets win over a local file.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import psycopg
 
 ROOT = Path(__file__).resolve().parents[2]
 MIGRATIONS_DIR = ROOT / "db" / "migrations"
@@ -60,3 +66,19 @@ def sec_user_agent() -> str:
 def solana_rpc_url() -> str:
     load_dotenv()
     return os.environ.get("SOLANA_RPC_URL", "").strip() or "https://api.mainnet-beta.solana.com"
+
+
+@contextmanager
+def alive(conn: psycopg.Connection) -> Iterator[psycopg.Connection]:
+    """`conn`, or a fresh connection to DATABASE_URL if `conn` was closed while the caller was
+    computing. Neon suspends a compute after a few idle minutes and ends its connections, so the
+    forecast, backtest and experiment steps check before writing what they computed."""
+    import psycopg
+
+    try:
+        conn.execute("SELECT 1")
+    except psycopg.OperationalError:
+        with psycopg.connect(database_url(), autocommit=conn.autocommit) as fresh:
+            yield fresh
+        return
+    yield conn

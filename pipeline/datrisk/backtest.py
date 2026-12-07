@@ -49,6 +49,7 @@ from datrisk.forecast import (
     load_dat,
     predict_prices,
 )
+from datrisk.settings import alive
 
 VARIANTS = (
     "random_walk",
@@ -195,18 +196,19 @@ def backtest(conn: psycopg.Connection, n_origins: int = 26, step: int = 5) -> di
                     int(r.n),
                 )
             )
-    conn.execute(
-        """INSERT INTO ml.model_runs (model_run_id, origin, stage, model_ver, config)
-           VALUES (%s, %s, 'backtest', %s, %s)""",
-        (eval_id, origins[-1], model_ver,
-         Jsonb({"origins": [str(o) for o in origins], "step_sessions": step,
-                                   "horizons": list(EVAL_HORIZONS), "variants": list(VARIANTS)})),
-    )  # fmt: skip
-    with conn.cursor() as cur:
-        cur.executemany(
-            """INSERT INTO ml.backtest_metrics (eval_id, variant, ticker, horizon, wql, mase, coverage_80, n)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
-            rows,
-        )
+    with alive(conn) as db:
+        db.execute(
+            """INSERT INTO ml.model_runs (model_run_id, origin, stage, model_ver, config)
+               VALUES (%s, %s, 'backtest', %s, %s)""",
+            (eval_id, origins[-1], model_ver,
+             Jsonb({"origins": [str(o) for o in origins], "step_sessions": step,
+                                       "horizons": list(EVAL_HORIZONS), "variants": list(VARIANTS)})),
+        )  # fmt: skip
+        with db.cursor() as cur:
+            cur.executemany(
+                """INSERT INTO ml.backtest_metrics (eval_id, variant, ticker, horizon, wql, mase, coverage_80, n)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
+                rows,
+            )
     summary = df.groupby(["variant", "horizon"])["wql"].mean().unstack().round(4)
     return {"eval_id": str(eval_id), "origins": len(origins), "records": len(df), "wql": summary.to_dict()}

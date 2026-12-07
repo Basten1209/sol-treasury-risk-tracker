@@ -39,6 +39,8 @@ import pandas as pd
 import psycopg
 from psycopg.types.json import Jsonb
 
+from datrisk.settings import alive
+
 HORIZON = 20
 QUANTILES = [0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95]
 SOL_ALPHAS = (0.1, 0.5, 0.9)
@@ -460,23 +462,24 @@ def run_sol_stage(
     run_id = uuid.uuid4()
     used = set(cv["use_lgbm"].values())
     rule = "mixed" if len(used) > 1 else ("lgbm" if used == {True} else "random_walk")
-    conn.execute(
-        """INSERT INTO ml.model_runs (model_run_id, origin, stage, model_ver, config, metrics, input_hash)
-           VALUES (%s, %s, 'sol_quantiles', %s, %s, %s, %s)""",
-        (run_id, origin, LGBM_VER, Jsonb({"params": LGBM_PARAMS, "feature_sets": FEATURE_SETS, "max_days": MAX_DAYS,
-                                           "train_rows": len(x), "feature_date": str(row.name.date())}),
-         Jsonb(cv), _hash_frame(x[FEATURES + ONCHAIN_FEATURES + ["y"]])),
-    )  # fmt: skip
-    with conn.cursor() as cur:
-        cur.executemany(
-            """INSERT INTO ml.cov_forecasts (origin, variable, horizon, model_ver, target_date, q10, q50, q90,
-                                             method, model_run_id)
-               VALUES (%s, 'sol_log_return', %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
-            [
-                (origin, h + 1, LGBM_VER, r.target_date, r.q10, r.q50, r.q90, rule, run_id)
-                for h, r in enumerate(paths.itertuples())
-            ],
-        )
+    with alive(conn) as db:
+        db.execute(
+            """INSERT INTO ml.model_runs (model_run_id, origin, stage, model_ver, config, metrics, input_hash)
+               VALUES (%s, %s, 'sol_quantiles', %s, %s, %s, %s)""",
+            (run_id, origin, LGBM_VER, Jsonb({"params": LGBM_PARAMS, "feature_sets": FEATURE_SETS, "max_days": MAX_DAYS,
+                                               "train_rows": len(x), "feature_date": str(row.name.date())}),
+             Jsonb(cv), _hash_frame(x[FEATURES + ONCHAIN_FEATURES + ["y"]])),
+        )  # fmt: skip
+        with db.cursor() as cur:
+            cur.executemany(
+                """INSERT INTO ml.cov_forecasts (origin, variable, horizon, model_ver, target_date, q10, q50, q90,
+                                                 method, model_run_id)
+                   VALUES (%s, 'sol_log_return', %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
+                [
+                    (origin, h + 1, LGBM_VER, r.target_date, r.q10, r.q50, r.q90, rule, run_id)
+                    for h, r in enumerate(paths.itertuples())
+                ],
+            )
     return paths, cv, run_id
 
 
@@ -523,7 +526,7 @@ def run_dat_stage(
                     mnav = [None] * len(QUANTILES)
                 rows.append((origin, ticker, h + 1, name, model_ver, ts.date(), sol_h, *px, *mnav,
                              s["mnav_basis"], run_id))  # fmt: skip
-    with conn.cursor() as cur:
+    with alive(conn) as db, db.cursor() as cur:
         cur.executemany(
             """INSERT INTO ml.dat_forecasts (origin, ticker, horizon, scenario, model_ver, target_date, sol_price,
                    px_q05, px_q10, px_q25, px_q50, px_q75, px_q90, px_q95,

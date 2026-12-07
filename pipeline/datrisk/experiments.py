@@ -32,6 +32,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from datrisk import forecast as fc
+from datrisk.settings import alive
 
 SEED = 20261207
 SELECTION_FOLDS = 4
@@ -69,11 +70,12 @@ def _clean(obj: Any) -> Any:
 
 def _store(conn: psycopg.Connection, kind: str, origin, model_ver: str, config: dict, results: dict) -> str:
     eid = uuid.uuid4()
-    conn.execute(
-        """INSERT INTO ml.experiments (experiment_id, kind, origin, model_ver, config, results)
-           VALUES (%s, %s, %s, %s, %s, %s)""",
-        (eid, kind, origin, model_ver, Jsonb(_clean(config)), Jsonb(_clean(results))),
-    )
+    with alive(conn) as db:
+        db.execute(
+            """INSERT INTO ml.experiments (experiment_id, kind, origin, model_ver, config, results)
+               VALUES (%s, %s, %s, %s, %s, %s)""",
+            (eid, kind, origin, model_ver, Jsonb(_clean(config)), Jsonb(_clean(results))),
+        )
     return str(eid)
 
 
