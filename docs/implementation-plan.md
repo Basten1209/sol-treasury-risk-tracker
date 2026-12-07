@@ -139,6 +139,7 @@ Analyst 키로 엔티티·보유 차트(`days=max`)·거래내역(전체 페이�
 - **검증 필요(Day 1)**: GitHub Actions runner IP에서 yfinance가 차단되는지 확인하고, 차단되면 2순위를 기본으로 전환한다.
 - 범위: 코어 티커의 일봉 OHLCV. pivot date 이전 데이터도 받되, **모델 학습은 pivot 이후만 사용**한다. DFDV·UPXI는 2025-04경, FWDI·HSDT는 2025-09경이며, 정확한 날짜는 첫 매입 거래일로 `companies.yaml`에 확정한다.
 - 증분: 매 실행마다 최근 10거래일을 재조회해 upsert한다(정정·분할 반영).
+- **yfinance의 `Close`는 이후 분할이 모두 반영된 값이다.** 코어·표시 기업 7곳 모두 2024년 이후 분할이 있다(예: KIDZ 역분할 3회, SKYA 1:22와 1:300). 원값으로는 2025-04-07 KIDZ 종가가 $29,400이고 실제 거래가는 $3.92다. ETL은 분할 비율로 이후 분할을 되돌려 **실제 거래 가격**을 저장하고 분할일에 `split_ratio`를 남긴다(마이그레이션 002). 시가총액은 `close × 그날 공시 주식수`, 수익률은 `ln(close_t · split_ratio_t / close_{t−1})`로 계산한다.
 
 ### 5.3 발행주식수, 부채, 원가 보완
 
@@ -192,6 +193,12 @@ Analyst 키로 엔티티·보유 차트(`days=max`)·거래내역(전체 페이�
 
 수집기는 API 응답을 `raw`에 JSONB로 보존한다. ETL은 저장된 응답을 다시 읽어 `core`의 기업·시계열 테이블을 채운다. 배치는 SQL로 `mart`의 지표를 계산하고 예측과 평가는 `ml`에 기록한다. 운영과 로컬 개발 모두 같은 SQL 마이그레이션을 사용한다.
 
+구현(12/7, `pipeline/datrisk/`):
+
+- `raw.responses`는 내용이 같은 응답을 한 번만 저장한다(`raw_id` = 출처·경로·파라미터·응답의 SHA-256). 그래서 스냅샷 테이블의 시각은 응답이 아니라 **요청 시각**(`ops.requests.fetched_at`)이다. 같은 값이 다시 와도 그 시점의 관측으로 남는다.
+- ETL은 요청 기록을 순서대로 다시 적용하므로 `datrisk etl`로 `core` 전체를 원본에서 다시 만들 수 있다. 파서는 응답 하나를 행으로 바꾸는 순수 함수이고, 적재는 자연키 upsert다.
+- 소스 하나가 실패해도 다른 소스는 계속 수집하고, 실행 상태를 `partial`로 남긴다. 429·5xx·네트워크 오류는 지수 백오프로 최대 5회 재시도한다(`Retry-After` 우선).
+
 ### 6.2 원본과 실행 이력
 
 | 테이블 | 내용 | 키와 재처리 규칙 |
@@ -210,7 +217,7 @@ Analyst 키로 엔티티·보유 차트(`days=max`)·거래내역(전체 페이�
 | `core.treasury_transactions` | PK `(entity_id, coin_id, tx_date, holding_balance)` | `type`(buy/sell), `holding_net_change`, `unattributed_change`(잔고 변화 − 순변화, F6), `value_usd NULL`, `avg_entry_usd NULL`, `source_url`, `announced_date`, `announced_date_source`, `available_at`, `raw_id` |
 | `core.treasury_snapshots` | PK `(entity_id, coin_id, fetched_at)` | `amount`, `amount_per_share`, `cg_m_nav NULL`(참고용, F1), `cg_nav_per_share`, `avg_entry_usd NULL`, `current_value_usd`, `raw_id` |
 | `core.market_snapshots` | PK `fetched_at` | `/global`의 총 시가총액, BTC·SOL 도미넌스, `fear_greed_value`, `raw_id` |
-| `core.equity_prices_daily` | PK `(ticker, session_date)` | `open`, `high`, `low`, `close`, `volume`, `source`, `available_at` |
+| `core.equity_prices_daily` | PK `(ticker, session_date)` | `open`, `high`, `low`, `close`, `volume`(모두 실제 거래 기준), `split_ratio`, `adj_close`(제공자 조정값, 참고), `source`, `available_at` |
 | `core.shares_outstanding` | PK `(ticker, as_of, source)` | `shares`, `filed_at`, `available_at`, `source_url` |
 | `core.balance_sheet` | PK `(ticker, as_of, source)` | `debt_total`, `debt_convertible`, `preferred`, `cash`, `xbrl_tags`, `filed_at`, `available_at`, `source_url` |
 | `core.manual_cost_basis`, `core.manual_shares`, `core.manual_balance_sheet` | PK `(ticker, as_of)`. `manual_balance_sheet`만 `(ticker, as_of, item, label)` | `value`, `source_url NOT NULL`, `entered_by` |
@@ -254,7 +261,7 @@ LEFT JOIN LATERAL (
 | 운영 | Neon PostgreSQL (Vercel 연동) |
 | 로컬 | `docker compose up -d --wait`로 PostgreSQL 실행(`postgres:17.12-alpine`, Neon과 같은 17 계열). README 재현 경로 |
 | 계정 | 수집·배치는 `pipeline_rw`, 대시보드는 게시용 뷰와 필요한 정규화 테이블에 SELECT 권한만 가진 `dashboard_ro`를 사용 |
-| 마이그레이션 | `db/migrations/NNN_*.sql`, `datrisk migrate`가 파일마다 한 트랜잭션으로 적용하고 `ops.schema_migrations`에 SHA-256과 함께 기록한다. 이미 적용한 파일이 바뀌면 실패한다. 001(12/7)은 `raw`·`ops`·`core` 테이블, `mart`는 002(12/9), `ml`은 003(12/11) |
+| 마이그레이션 | `db/migrations/NNN_*.sql`, `datrisk migrate`가 파일마다 한 트랜잭션으로 적용하고 `ops.schema_migrations`에 SHA-256과 함께 기록한다. 이미 적용한 파일이 바뀌면 실패한다. 001(12/7)은 `raw`·`ops`·`core` 테이블, 002(12/7)는 주가 분할 처리(§5.2), `mart`는 003(12/9), `ml`은 004(12/11) |
 | 백업 | 주간 job: `pg_dump` → Actions artifact(보존 30일). Neon 자체 복구 기능은 보조 |
 | 키 위생 | `.env`는 `.gitignore`. GitHub push protection 활성화. manifest·원본 문서에 키 없음 |
 
@@ -421,7 +428,7 @@ flowchart LR
 
 | Cron | 이름 | 내용 |
 |---|---|---|
-| 상시 프로세스 (60초) | **spot** | SOL 종합가격 조회. 중단 시 누락 분은 그대로 두고 별도 5분 시계열을 표시 |
+| 상시 프로세스 (60초) | **spot** | SOL 종합가격 조회. 중단 시 누락 분은 그대로 두고 별도 5분 시계열을 표시. 로컬은 `docker compose --profile collector up -d --build`(UTC 하루마다 `ops.runs` 한 행) |
 | `7 * * * *` | **pool-minute** | 매시간 풀별로 완료된 1분봉을 이전 수집 시각까지 겹쳐 조회하고 upsert. 첫 백필은 최근 7일. SOL/USDC는 같은 배치에서 직전 1시간의 완료된 1초봉도 페이지 단위로 조회 |
 | `30 22 * * 1-5` | **daily-close** | 전체: ingest → ETL → SQL mart → 리스크 → LightGBM 추론 → Chronos-2(시나리오 그리드) → 채점 → publish. 예측 원점 = 당일 거래일 |
 | `15 1,13 * * *` | **crypto-refresh** | 주말 포함 하루 2회: SOL 최근 24시간의 5분 가격, 트레저리 스냅샷·거래내역, SOL, 온체인. 주가는 직전 종가를 유지하고 `equity_stale`로 표시. **새 매입 공시 감지** 시 이벤트로 기록. 예측은 다시 만들지 않음 |
@@ -489,6 +496,8 @@ Analyst 접근은 2026-12-31에 끝난다. Demo로 내려가면 `holding_chart`�
 | **12/14 (월)** | 온체인 패널과 예측·스트레스 UI 검증, README(설정, `.env.example`, How CoinGecko/Solana is used, 스크린샷), 3분 데모 영상. 월요일 장마감 run 검증 | 온체인 데이터 시연, 새 클론에서 실행 성공, 영상 준비 |
 | **12/15 (화)** | 버퍼, **12:00 UTC까지 제출**(마감 23:59 UTC) | 제출 완료 |
 
+**진행 상황(2026-12-07)**: 12/7과 12/8 항목을 마쳤다. 데이터 소스 실측, `companies.yaml`, 마이그레이션 001·002, 수집 클라이언트, 원본 → `core` ETL, 전체 백필(요청 101건, 실패 0건), 분당 시세 수집기를 구현했다. 12/7 항목 중 GitHub runner에서의 주가 소스 접근 테스트는 Actions를 처음 가동하는 12/9에 함께 한다.
+
 **범위 축소 순서**: P2(RPC 보유량 교차 검증, 홀더 차트, fine-tuning, LLM 노트)부터 제외한다. 다음은 P1(스트레스 그리드 7 → 3개, 백테스트 원점 26 → 12, 전체 엔티티 확장은 해커톤 이후)이다. **해커톤 P0(수집, 원본·정규화 데이터 적재, 지표·리스크, 기본 시나리오 예측, 온체인 패널 1개 이상, Actions 자동 갱신, README·영상)은 유지한다.**
 
 ---
@@ -510,6 +519,7 @@ Analyst 접근은 2026-12-31에 끝난다. Demo로 내려가면 `holding_chart`�
 | 부채 시점 차이(분기 사이 전환사채 발행·상환) | EV·mNAV 오차 | 8-K 수동 입력, 부채·현금 기준일 표시, yfinance 값과 대조 |
 | EV ≤ 0(현금 > 시가총액 + 부채, 예: KIDZ) | mNAV 정의 불가 | 미표시하고 사유와 시가총액 기준 mNAV를 표시 |
 | Chronos 버전 | API 변경 | `<3` 고정, 모델 revision을 `ml.model_runs`에 기록 |
+| 주식 분할·역분할(7개 기업 모두 2024년 이후 발생) | 과거 시가총액·수익률 왜곡 | 실제 거래 가격과 `split_ratio` 저장(§5.2). 새 분할이 생겨도 저장된 행은 바뀌지 않는다 |
 
 ---
 

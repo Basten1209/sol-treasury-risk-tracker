@@ -159,6 +159,7 @@
 | 항목 | 결과 |
 |---|---|
 | yfinance(로컬 macOS) | DFDV·FWDI·UPXI·HSDT·KIDZ의 12/4 종가와 `fast_info.shares`를 받음. GitHub Actions runner에서는 아직 확인하지 않았다 |
+| yfinance `Close` | 이후 분할이 모두 반영된 값이다(`auto_adjust=False`여도 분할은 반영, 배당만 제외). 7개 기업 모두 2024년 이후 분할이 있어 ETL에서 실제 거래 가격으로 되돌린다(계획 §5.2) |
 | 기업별 12/4 종가 | DFDV $2.13, FWDI $3.30, UPXI $0.421, HSDT $1.45, KIDZ $0.59 |
 | SEC EDGAR(`scripts/probe_sec.py`) | 7개 기업 CIK, 부채·우선주·현금 XBRL 태그, 8-K·6-K 제출일. 결과는 `config/companies.yaml`과 계획 §4, §5.3, §5.6 |
 

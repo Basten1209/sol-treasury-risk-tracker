@@ -10,7 +10,7 @@ For each company it builds daily time series of:
 
 It also forecasts how each company's stock price and premium (mNAV) may move under SOL price scenarios, using LightGBM for SOL covariates and Chronos-2 for the stock.
 
-> **Status (2026-12-07): foundation.** Data sources are verified (CoinGecko, SEC EDGAR, Solana RPC), the modeled companies are configured in [`config/companies.yaml`](config/companies.yaml), and the ingest schema exists ([`db/migrations/001_init.sql`](db/migrations/001_init.sql)). Collectors, metrics, models and the dashboard are not built yet.
+> **Status (2026-12-07): ingest.** The pipeline collects CoinGecko, SEC EDGAR, yfinance and Solana RPC data into PostgreSQL (raw JSONB, then normalized `core` tables), and a collector records the SOL spot price every minute. Metrics, risk scores, models and the dashboard are not built yet.
 > The implementation plan (in Korean) is at [`docs/implementation-plan.md`](docs/implementation-plan.md); measured API formats are in [`docs/coingecko-api-catalog.md`](docs/coingecko-api-catalog.md).
 
 ## Hackathon
@@ -29,7 +29,18 @@ It also forecasts how each company's stock price and premium (mNAV) may move und
 
 ## How CoinGecko API is used
 
-_Planned. This section will be completed when implemented._ Endpoints: `/companies/public_treasury/solana`, `/public_treasury/{entity_id}`, `/public_treasury/{entity_id}/solana/holding_chart`, `/public_treasury/{entity_id}/transaction_history`, `/entities/list`, `/coins/{id}/market_chart/range`, `/coins/{id}/ohlc/range`, `/coins/markets`, and onchain pool and token endpoints for the `solana` network.
+CoinGecko is the main data source. Every response is stored as JSONB in `raw.responses` and then normalized into `core` tables ([`pipeline/datrisk/ingest.py`](pipeline/datrisk/ingest.py), [`pipeline/datrisk/etl.py`](pipeline/datrisk/etl.py)). Measured response formats and quirks are in [`docs/coingecko-api-catalog.md`](docs/coingecko-api-catalog.md).
+
+| Endpoint | Stored as | Used for |
+|---|---|---|
+| `/companies/public_treasury/solana` | `core.treasury_company_snapshots` | All public companies holding SOL |
+| `/public_treasury/{entity_id}` | `core.treasury_snapshots` | Holdings, cost basis, CoinGecko's own mNAV (reference only) |
+| `/public_treasury/{entity_id}/transaction_history` | `core.treasury_transactions` | Every purchase and sale, the source of the holdings history |
+| `/coins/{id}/market_chart/range`, `/coins/{id}/market_chart` | `core.coin_prices` | SOL hourly (US close alignment), SOL/BTC daily since 2020, 5-minute SOL |
+| `/simple/price` | `core.coin_prices` (spot) | SOL every 60 seconds |
+| `/coins/{id}/ohlc/range` | `core.coin_ohlc_daily` | Realized volatility |
+| `/global` | `core.market_snapshots` | Market regime features, fear and greed index |
+| `/onchain/networks/solana/pools/{pool}/ohlcv/{timeframe}` | `core.onchain_ohlcv` | SOL/USDC and DFDVx/SOL candles (second to day) |
 
 ## How Solana is used
 
@@ -45,8 +56,12 @@ docker compose up -d --wait     # local PostgreSQL 17
 uv sync
 uv run datrisk migrate          # apply db/migrations
 uv run datrisk load-companies   # load config/companies.yaml
+uv run datrisk ingest --backfill  # full history from all sources (about 100 requests, 1 minute)
+uv run datrisk report           # row counts and time ranges of the core tables
 uv run pytest                   # set DATRISK_TEST_DATABASE_URL to also run the database tests
 ```
+
+`uv run datrisk ingest` without `--backfill` re-fetches recent windows; `--only treasury,market,onchain,sec,equities,lst` limits the sources. `uv run datrisk etl` rebuilds every `core` row from the stored raw payloads. The SOL spot collector runs in Docker: `docker compose --profile collector up -d --build`.
 
 Dashboard: `cd web && npm install && npm run dev`.
 
