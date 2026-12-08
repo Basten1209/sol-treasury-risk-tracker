@@ -4,6 +4,15 @@
 # SEC_USER_AGENT (name and contact email). Cron times are UTC; the code computes
 # each session's close from the NYSE calendar, so DST needs no cron change.
 name: pipeline
+# Each run is named after its job: the Actions list shows which job ran, and
+# scripts/dispatch_fallback.py uses the name to see which jobs GitHub's schedule delivered.
+run-name: >-
+  ${{ inputs.job
+  || (github.event.schedule == '30 22 * * 1-5' && 'daily-close')
+  || (github.event.schedule == '15 1,13 * * *' && 'crypto-refresh')
+  || (github.event.schedule == '7 * * * *' && 'pool-minute')
+  || (github.event.schedule == '0 3 * * 0' && 'weekly')
+  || 'pipeline' }}
 
 on:
   schedule:
@@ -64,7 +73,8 @@ jobs:
       - name: daily-close
         if: steps.pick.outputs.job == 'daily-close'
         run: |
-          uv run datrisk ingest --only treasury,market,equities,lst,chain || echo "::warning::ingest was partial; building with what was collected"
+          # sec: a 10-Q filed today changes debt, cash and the dates purchases became public (14 requests)
+          uv run datrisk ingest --only treasury,market,equities,lst,chain,sec || echo "::warning::ingest was partial; building with what was collected"
           uv run datrisk build
           uv sync --frozen --no-dev --extra ml
           uv run datrisk forecast   # LightGBM and Chronos-2 run in separate processes
