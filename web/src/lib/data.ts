@@ -13,6 +13,8 @@ export type Build = {
   finished_at: string;
   checks: { name: string; severity: string; ok: boolean; detail: unknown }[];
   freshness: Record<string, string | null>;
+  /** rows per table at this build (raw, core, mart, ml), and raw responses per source */
+  row_counts: Record<string, number> | null;
   /** composite risk score adopted by validation; null = none passed, show components only */
   risk_version: string | null;
 };
@@ -38,6 +40,8 @@ export type CompanyRow = {
   beta_60_se: number | null;
   beta_60_shrunk: number | null;
   downside_beta_60: number | null;
+  /** correlation of daily returns with SOL over 60 sessions; its square is the share of variance SOL explains */
+  corr_60: number | null;
   sps_change_63: number | null;
   sol: number | null;
   net_claims: number | null;
@@ -70,7 +74,45 @@ export type HolderRow = {
   total_entry_value_usd: number | null;
 };
 
+/** One price level SOL may reach: the distance in volatility units and how often SOL has covered it. */
+export type CoverLevel = {
+  price: number;
+  /** fall = SOL is above the level; recover = SOL is already below it */
+  direction: "fall" | "recover";
+  log_distance: number;
+} & Record<"28" | "84", { d: number; p: number | null; p_gaussian: number | null }>;
+
+export type ReliabilityBin = { lo: number; hi: number; n: number; predicted: number; gaussian: number; realized: number };
+
+export type CoverRisk = {
+  as_of?: string;
+  sigma_daily?: number;
+  vol_window: number;
+  horizons: number[];
+  history?: { from: string; to: string; windows: Record<string, number> };
+  companies: { ticker: string; sol: number; cover: CoverLevel; cover_liquid?: CoverLevel }[];
+  curves: Record<string, { d: number[]; down: number[]; up: number[]; gaussian: number[] }>;
+  /** how often SOL ended a window of `horizon_days` at least as far from its start as each stress scenario */
+  scenarios?: { horizon_days: number; moves: { move: number; p_beyond: number }[] };
+  calibration?: Record<
+    string,
+    { n: number; n_days?: number; n_eff?: number; base_rate?: number; brier_empirical?: number; brier_gaussian?: number; brier_base_rate?: number; bins?: ReliabilityBin[] }
+  >;
+};
+
+export type BandStats = { n: number; n_eff: number; p25: number | null; p50: number | null; p75: number | null; by_company: Record<string, number> };
+export type DrawdownBand = { lo: number; hi: number | null; maxdd_20: BandStats; maxdd_60: BandStats; excess_20_p50: number | null };
+export type MnavDrawdowns = { levels: number[]; measures: Record<string, DrawdownBand[]> };
+
+/** Analyses stored by `datrisk build` that are not per company and session. */
+export type AnalysisStats = {
+  cover_risk?: CoverRisk;
+  mnav_drawdowns?: MnavDrawdowns;
+  [name: string]: unknown;
+};
+
 export type Overview = {
+  stats: AnalysisStats;
   build: Build | null;
   companies: CompanyRow[];
   sparklines: Record<string, [string, number | null][]>;
@@ -85,7 +127,7 @@ const COMPANY_COLUMNS = `
   f.market_cap::float8 AS market_cap, f.ev::float8 AS ev, f.mnav::float8 AS mnav,
   f.mnav_mcap::float8 AS mnav_mcap, f.avg_cost::float8 AS avg_cost, f.cost_source,
   f.cost_cushion::float8 AS cost_cushion, f.unrealized_pct::float8 AS unrealized_pct,
-  f.beta_60, f.beta_60_se, f.beta_60_shrunk, f.downside_beta_60, f.sps_change_63,
+  f.beta_60, f.beta_60_se, f.beta_60_shrunk, f.downside_beta_60, f.corr_60, f.sps_change_63,
   f.sol_usclose::float8 AS sol, f.net_claims::float8 AS net_claims, f.ltv, f.cover_px::float8 AS cover_px,
   f.cover_margin, f.cover_px_liquid::float8 AS cover_px_liquid, f.locked_share, f.equity_elasticity,
   f.holdings_source, f.holdings_as_of::text AS holdings_as_of, f.cost_as_of::text AS cost_as_of,
@@ -104,7 +146,8 @@ const COMPANY_FROM = `
 
 async function latestBuild(): Promise<Build | null> {
   const rows = await query<Build>(
-    `SELECT as_of_session::text AS as_of_session, finished_at::text AS finished_at, checks, freshness, risk_version
+    `SELECT as_of_session::text AS as_of_session, finished_at::text AS finished_at, checks, freshness, row_counts,
+            risk_version
      FROM ops.builds WHERE status = 'published' ORDER BY finished_at DESC LIMIT 1`,
   );
   return rows[0] ?? null;
@@ -131,7 +174,7 @@ async function validationRows(): Promise<ValidationRow[]> {
   );
 }
 
-async function analysisStats(): Promise<Record<string, unknown>> {
+async function analysisStats(): Promise<AnalysisStats> {
   const rows = await query<{ name: string; stats: unknown }>("SELECT name, stats FROM mart.analysis_stats");
   return Object.fromEntries(rows.map((r) => [r.name, r.stats]));
 }
@@ -140,7 +183,8 @@ export async function getOverview(): Promise<Overview | null> {
   "use cache";
   cacheLife("dashboard");
   if (!hasDatabase()) return null;
-  const [build, companies, spark, holders, validation] = await Promise.all([
+  const [stats, build, companies, spark, holders, validation] = await Promise.all([
+    analysisStats(),
     latestBuild(),
     query<CompanyRow>(
       `SELECT ${COMPANY_COLUMNS} ${COMPANY_FROM}
@@ -149,7 +193,7 @@ export async function getOverview(): Promise<Overview | null> {
     ),
     query<{ ticker: string; points: [string, number | null][] }>(
       `SELECT c.ticker,
-              json_agg(json_build_array(f.session_date::text, round(coalesce(f.mnav, f.mnav_mcap), 3)::float8)
+              json_agg(json_build_array(f.session_date::text, round(f.mnav_mcap, 3)::float8)
                        ORDER BY f.session_date) AS points
        FROM mart.features_daily f JOIN core.companies c USING (entity_id)
        WHERE f.session_date > (SELECT max(session_date) FROM mart.features_daily) - 182
@@ -167,6 +211,7 @@ export async function getOverview(): Promise<Overview | null> {
     validationRows(),
   ]);
   return {
+    stats,
     build,
     companies,
     sparklines: Object.fromEntries(spark.map((s) => [s.ticker, s.points])),
@@ -211,6 +256,8 @@ export type Transaction = {
   source_url: string | null;
   announced_date: string | null;
   announced_date_source: string | null;
+  /** UTC date the pipeline first saw the transaction in CoinGecko's history (null before migration 010) */
+  first_seen: string | null;
   unattributed_change: number | null;
 };
 
@@ -238,6 +285,7 @@ export type CompanyDetail = {
   build: Build | null;
   validation: ValidationRow[];
   filings: CryptoQuarter[];
+  stats: AnalysisStats;
 };
 
 export type CryptoQuarter = {
@@ -264,7 +312,7 @@ export async function getCompany(ticker: string): Promise<CompanyDetail | null> 
     [ticker],
   );
   if (!info) return null;
-  const [latestRows, series, transactions, build, validation, filings] = await Promise.all([
+  const [latestRows, series, transactions, build, validation, filings, stats] = await Promise.all([
     query<CompanyDetail["latest"]>(
       `SELECT ${COMPANY_COLUMNS}, f.shares::float8 AS shares, f.shares_source,
               f.debt::float8 AS debt, f.preferred::float8 AS preferred, f.cash::float8 AS cash
@@ -276,7 +324,8 @@ export async function getCompany(ticker: string): Promise<CompanyDetail | null> 
       `SELECT f.session_date::text AS t, f.close::float8 AS close,
               -- per-share values only where the share count is trusted (market cap present)
               CASE WHEN f.market_cap IS NOT NULL THEN (f.nav / NULLIF(f.shares, 0))::float8 END AS nav_ps,
-              CASE WHEN f.market_cap IS NOT NULL THEN (f.ev / NULLIF(f.shares, 0))::float8 END AS ev_ps,
+              -- a negative EV (cash above market cap plus debt) has no per-share reading
+              CASE WHEN f.market_cap IS NOT NULL AND f.ev > 0 THEN (f.ev / NULLIF(f.shares, 0))::float8 END AS ev_ps,
               -- same 0.05-20 range as mNAV (EV): the first weeks after a tiny initial purchase are off the scale
               f.mnav::float8 AS mnav, CASE WHEN f.mnav_mcap BETWEEN 0.05 AND 20 THEN f.mnav_mcap::float8 END AS mnav_mcap,
               f.holdings::float8 AS holdings, f.sol_usclose::float8 AS sol, f.avg_cost::float8 AS avg_cost, f.beta_60,
@@ -291,7 +340,8 @@ export async function getCompany(ticker: string): Promise<CompanyDetail | null> 
       `SELECT t.tx_date::text AS tx_date, t.type, t.holding_net_change::float8 AS holding_net_change,
               t.holding_balance::float8 AS holding_balance, t.value_usd::float8 AS value_usd,
               t.avg_entry_usd::float8 AS avg_entry_usd, t.source_url, t.announced_date::text AS announced_date,
-              t.announced_date_source, t.unattributed_change::float8 AS unattributed_change
+              t.announced_date_source, t.unattributed_change::float8 AS unattributed_change,
+              (to_jsonb(t)->>'first_seen_at')::timestamptz::date::text AS first_seen
        FROM core.treasury_transactions t JOIN core.companies c USING (entity_id)
        WHERE c.ticker = $1 ORDER BY t.tx_date DESC, t.holding_balance DESC`,
       [ticker],
@@ -307,8 +357,9 @@ export async function getCompany(ticker: string): Promise<CompanyDetail | null> 
        ORDER BY period_end DESC`,
       [ticker],
     ),
+    analysisStats(),
   ]);
-  return { info, latest: latestRows[0], series, transactions, build, validation, filings };
+  return { info, latest: latestRows[0], series, transactions, build, validation, filings, stats };
 }
 
 // ------------------------------------------------------------------ forecasts
@@ -331,6 +382,9 @@ export type ForecastRow = {
   mnav_basis: string | null;
 };
 
+/** Backtest scores of one variant for this company at the forecast horizon. */
+export type VariantScore = { variant: string; wql: number; coverage_80: number; n: number };
+
 export type CompanyForecast = {
   origin: string;
   model_ver: string;
@@ -338,6 +392,8 @@ export type CompanyForecast = {
   sol: number;
   rows: ForecastRow[];
   history: [string, number | null][];
+  /** latest backtest, this ticker, 20 sessions: published variant, Chronos-2 alone, random walk */
+  backtest: VariantScore[];
 };
 
 export async function getCompanyForecast(ticker: string): Promise<CompanyForecast | null> {
@@ -345,12 +401,13 @@ export async function getCompanyForecast(ticker: string): Promise<CompanyForecas
   cacheLife("dashboard");
   if (!hasDatabase()) return null;
   const [head] = await query<{ origin: string; model_ver: string }>(
-    `SELECT origin::text AS origin, model_ver FROM ml.dat_forecasts WHERE ticker = $1
-     ORDER BY origin DESC, model_ver DESC LIMIT 1`,
+    // the latest scenario run of the latest origin: what the pipeline published last
+    `SELECT d.origin::text AS origin, d.model_ver FROM ml.dat_forecasts d JOIN ml.model_runs r USING (model_run_id)
+     WHERE d.ticker = $1 ORDER BY d.origin DESC, r.created_at DESC LIMIT 1`,
     [ticker],
   );
   if (!head) return null;
-  const [rows, hist] = await Promise.all([
+  const [rows, hist, backtest] = await Promise.all([
     query<ForecastRow>(
       `SELECT scenario, horizon, target_date::text AS target_date, sol_price, px_q05, px_q10, px_q25, px_q50, px_q75,
               px_q90, px_q95, mnav_q10, mnav_q50, mnav_q90, mnav_basis
@@ -363,6 +420,12 @@ export async function getCompanyForecast(ticker: string): Promise<CompanyForecas
        ORDER BY f.session_date DESC LIMIT 90`,
       [ticker, head.origin],
     ),
+    query<VariantScore>(
+      `SELECT variant, wql, coverage_80, n FROM ml.backtest_metrics
+       WHERE eval_id = (SELECT model_run_id FROM ml.model_runs WHERE stage = 'backtest' ORDER BY created_at DESC LIMIT 1)
+         AND ticker = $1 AND horizon = 20 AND variant IN ('grid', 'blend', 'oracle', 'random_walk', 'beta_line')`,
+      [ticker],
+    ),
   ]);
   const last = hist[0];
   return {
@@ -372,6 +435,7 @@ export async function getCompanyForecast(ticker: string): Promise<CompanyForecas
     sol: last?.sol ?? NaN,
     rows,
     history: hist.reverse().map((h) => [h.t, h.close]),
+    backtest,
   };
 }
 
@@ -387,6 +451,8 @@ export type StressCell = {
   px_q90: number;
   mnav_now: number | null;
   mnav_q50: number | null;
+  beta_60: number | null;
+  equity_elasticity: number | null;
 };
 
 export type Stress = {
@@ -394,6 +460,8 @@ export type Stress = {
   model_ver: string;
   cells: StressCell[];
   solMethod: string | null;
+  /** historical frequency of each scenario's SOL move, from the cover-risk analysis */
+  frequency: CoverRisk["scenarios"] | null;
 };
 
 export async function getStress(): Promise<Stress | null> {
@@ -401,14 +469,16 @@ export async function getStress(): Promise<Stress | null> {
   cacheLife("dashboard");
   if (!hasDatabase()) return null;
   const [head] = await query<{ origin: string; model_ver: string }>(
-    `SELECT origin::text AS origin, model_ver FROM ml.dat_forecasts ORDER BY origin DESC, model_ver DESC LIMIT 1`,
+    `SELECT d.origin::text AS origin, d.model_ver FROM ml.dat_forecasts d JOIN ml.model_runs r USING (model_run_id)
+     ORDER BY d.origin DESC, r.created_at DESC LIMIT 1`,
   );
   if (!head) return null;
-  const [cells, method] = await Promise.all([
+  const [cells, method, stats] = await Promise.all([
     query<StressCell>(
       `SELECT d.ticker, d.scenario, f.close::float8 AS close, f.sol_usclose::float8 AS sol_origin,
               CASE WHEN f.cover_px > 0 THEN f.cover_px::float8 END AS cover_px, d.sol_price,
-              d.px_q10, d.px_q50, d.px_q90, f.mnav::float8 AS mnav_now, d.mnav_q50
+              d.px_q10, d.px_q50, d.px_q90, f.mnav::float8 AS mnav_now, d.mnav_q50,
+              f.beta_60, f.equity_elasticity
        FROM ml.dat_forecasts d
        JOIN mart.features_daily f ON f.ticker = d.ticker AND f.session_date = d.origin
        WHERE d.origin = $1 AND d.model_ver = $2 AND d.horizon = 20
@@ -419,8 +489,9 @@ export async function getStress(): Promise<Stress | null> {
       `SELECT method FROM ml.cov_forecasts WHERE origin = $1 ORDER BY model_ver DESC LIMIT 1`,
       [head.origin],
     ),
+    analysisStats(),
   ]);
-  return { ...head, cells, solMethod: method[0]?.method ?? null };
+  return { ...head, cells, solMethod: method[0]?.method ?? null, frequency: stats.cover_risk?.scenarios ?? null };
 }
 
 // ---------------------------------------------------------------- methodology
@@ -462,32 +533,72 @@ export type DatArm = {
 
 export type Experiments = {
   sol: { created_at: string; origin: string; folds: { start: string }[]; selected: string[]; selection_folds: number; arms: SolArm[] } | null;
-  dat: { created_at: string; origin: string; origins: number; arms: DatArm[] } | null;
+  dat: {
+    created_at: string;
+    origin: string;
+    origins: number;
+    arms: DatArm[];
+    /** arm -> ticker -> 20-session loss */
+    byTicker: Record<string, Record<string, number>>;
+  } | null;
+};
+
+/** A published scenario grid read at the SOL move that happened, scored once its target session closed. */
+export type ConditionalScore = {
+  origin: string;
+  ticker: string;
+  horizon: number;
+  target_date: string;
+  actual_px: number;
+  sol_move: number;
+  extrapolated: boolean;
+  px_q10: number;
+  px_q50: number;
+  px_q90: number;
+  wql: number;
+  covered_80: boolean;
+  wql_random_walk: number | null;
+};
+
+export type BacktestMetrics = {
+  pit_expected?: number[];
+  /** variant -> horizon -> counts of outcomes per interval between the seven quantiles */
+  pit?: Record<string, Record<string, number[]>>;
+  /** horizon -> share of grid readings beyond the outermost scenarios */
+  grid_outside?: Record<string, number>;
 };
 
 export type Methodology = {
   experiments: Experiments;
   build: Build | null;
   solModel: { origin: string; metrics: Record<string, unknown>; config: Record<string, unknown> } | null;
-  backtest: { created_at: string; config: Record<string, unknown>; rows: BacktestRow[] } | null;
+  backtest: {
+    created_at: string;
+    config: Record<string, unknown>;
+    metrics: BacktestMetrics | null;
+    rows: BacktestRow[];
+    /** 20-session scores per company for the variants that matter */
+    byTicker: (BacktestRow & { ticker: string })[];
+  } | null;
   live: { n: number; wql: number | null; coverage_80: number | null; first_origin: string | null };
+  conditional: ConditionalScore[];
   forecastCount: number;
   validation: ValidationRow[];
-  stats: Record<string, unknown>;
+  stats: AnalysisStats;
 };
 
 export async function getMethodology(): Promise<Methodology | null> {
   "use cache";
   cacheLife("dashboard");
   if (!hasDatabase()) return null;
-  const [build, sol, bt, live, fc, validation, stats, exps] = await Promise.all([
+  const [build, sol, bt, live, fc, validation, stats, exps, conditional] = await Promise.all([
     latestBuild(),
     query<{ origin: string; metrics: Record<string, unknown>; config: Record<string, unknown> }>(
       `SELECT origin::text AS origin, metrics, config FROM ml.model_runs WHERE stage = 'sol_quantiles'
-       ORDER BY created_at DESC LIMIT 1`,
+       ORDER BY origin DESC, created_at DESC LIMIT 1`,
     ),
-    query<{ model_run_id: string; created_at: string; config: Record<string, unknown> }>(
-      `SELECT model_run_id::text AS model_run_id, created_at::text AS created_at, config FROM ml.model_runs
+    query<{ model_run_id: string; created_at: string; config: Record<string, unknown>; metrics: BacktestMetrics | null }>(
+      `SELECT model_run_id::text AS model_run_id, created_at::text AS created_at, config, metrics FROM ml.model_runs
        WHERE stage = 'backtest' ORDER BY created_at DESC LIMIT 1`,
     ),
     query<{ n: number; wql: number | null; coverage_80: number | null; first_origin: string | null }>(
@@ -501,6 +612,11 @@ export async function getMethodology(): Promise<Methodology | null> {
       `SELECT DISTINCT ON (kind) kind, created_at::text AS created_at, origin::text AS origin, config, results
        FROM ml.experiments ORDER BY kind, created_at DESC`,
     ).catch(() => []),  // before migration 007
+    query<ConditionalScore>(
+      `SELECT origin::text AS origin, ticker, horizon, target_date::text AS target_date, actual_px, sol_move, extrapolated,
+              px_q10, px_q50, px_q90, wql, covered_80, wql_random_walk
+       FROM ml.conditional_scores ORDER BY target_date DESC, origin DESC, ticker, horizon`,
+    ).catch(() => []),  // before migration 009
   ]);
   const solExp = exps.find((e) => e.kind === "sol");
   const datExp = exps.find((e) => e.kind === "dat");
@@ -521,6 +637,7 @@ export async function getMethodology(): Promise<Methodology | null> {
           origin: datExp.origin,
           origins: ((datExp.config.origins as string[]) ?? []).length,
           arms: (datExp.results.summary as DatArm[]) ?? [],
+          byTicker: (datExp.results.by_ticker_h20 as Record<string, Record<string, number>>) ?? {},
         }
       : null,
   };
@@ -531,7 +648,12 @@ export async function getMethodology(): Promise<Methodology | null> {
        WHERE eval_id = $1 AND ticker = 'ALL' ORDER BY horizon, variant`,
       [bt[0].model_run_id],
     );
-    backtest = { created_at: bt[0].created_at, config: bt[0].config, rows };
+    const byTicker = await query<BacktestRow & { ticker: string }>(
+      `SELECT variant, ticker, horizon, wql, mase, coverage_80, n FROM ml.backtest_metrics
+       WHERE eval_id = $1 AND ticker <> 'ALL' AND horizon = 20 ORDER BY ticker, variant`,
+      [bt[0].model_run_id],
+    );
+    backtest = { created_at: bt[0].created_at, config: bt[0].config, metrics: bt[0].metrics, rows, byTicker };
   }
   return {
     experiments,
@@ -539,6 +661,7 @@ export async function getMethodology(): Promise<Methodology | null> {
     solModel: sol[0] ?? null,
     backtest,
     live: live[0],
+    conditional,
     forecastCount: fc[0]?.n ?? 0,
     validation,
     stats,
@@ -663,7 +786,7 @@ export async function getOnchain(): Promise<Onchain | null> {
        GROUP BY metric`,
     ),
     query<{ metrics: Record<string, unknown> }>(
-      `SELECT metrics FROM ml.model_runs WHERE stage = 'sol_quantiles' ORDER BY created_at DESC LIMIT 1`,
+      `SELECT metrics FROM ml.model_runs WHERE stage = 'sol_quantiles' ORDER BY origin DESC, created_at DESC LIMIT 1`,
     ),
     query<{ variant: string; wql: number }>(
       `SELECT variant, wql FROM ml.backtest_metrics
@@ -671,7 +794,7 @@ export async function getOnchain(): Promise<Onchain | null> {
          AND ticker = 'ALL' AND horizon = 20`,
     ),
     query<{ config: { onchain_covariates?: boolean } }>(
-      `SELECT config FROM ml.model_runs WHERE stage = 'dat_scenarios' ORDER BY created_at DESC LIMIT 1`,
+      `SELECT config FROM ml.model_runs WHERE stage = 'dat_scenarios' ORDER BY origin DESC, created_at DESC LIMIT 1`,
     ),
   ]);
   return {

@@ -1,17 +1,24 @@
 @import "tailwindcss";
 
+/* Series colors are a validated categorical set (CVD separation and 3:1 contrast on the card
+   surface, both themes): violet = SOL and the primary series, teal = holdings and network data,
+   orange = cost basis. Red, amber and green are reserved for status. */
 :root {
   color-scheme: light dark;
-  --background: #fbfbfa;
+  --background: #f7f7f5;
   --surface: #ffffff;
+  --surface-2: #f3f3f1;   /* table headers, insets */
   --foreground: #16181d;
   --muted: #5d6370;
   --border: #e3e4e8;
-  --accent: #6d4aff;      /* SOL / primary series */
-  --accent-2: #0f9d8a;    /* NAV / secondary series */
-  --accent-3: #d9822b;    /* cost basis / tertiary */
-  --low: #138a52;
-  --medium: #b7791f;
+  --grid: #ececef;        /* chart gridlines: one step off the surface */
+  --axis: #b9bcc4;        /* baselines, reference lines, crosshair */
+  --mark-muted: #858a96;  /* de-emphasized marks: 3:1 on the surface, unlike the axis gray */
+  --accent: #6d4aff;
+  --accent-2: #0f9d8a;
+  --accent-3: #c96f1a;
+  --low: #0f7a47;        /* status colors: 4.5:1 as text on the surface and on their tint */
+  --medium: #8f5b0c;
   --high: #c53030;
   --low-bg: #e7f6ee;
   --medium-bg: #fbf2df;
@@ -22,12 +29,16 @@
   :root {
     --background: #0d0f13;
     --surface: #151820;
+    --surface-2: #1b1f29;
     --foreground: #e8eaee;
     --muted: #9aa1ad;
     --border: #272b35;
-    --accent: #9b85ff;
-    --accent-2: #2cc2ab;
-    --accent-3: #f0a35a;
+    --grid: #222631;
+    --axis: #4a505e;
+    --mark-muted: #737a88;
+    --accent: #8f78ff;
+    --accent-2: #1aa893;
+    --accent-3: #dd8433;
     --low: #4cc98a;
     --medium: #e6b34d;
     --high: #f07272;
@@ -40,9 +51,13 @@
 @theme inline {
   --color-background: var(--background);
   --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
   --color-foreground: var(--foreground);
   --color-muted: var(--muted);
   --color-border: var(--border);
+  --color-grid: var(--grid);
+  --color-axis: var(--axis);
+  --color-mark-muted: var(--mark-muted);
   --color-accent: var(--accent);
   --color-accent-2: var(--accent-2);
   --color-accent-3: var(--accent-3);
@@ -60,5 +75,15 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-geist-sans), system-ui, sans-serif;
-  font-feature-settings: "tnum" 1;
+}
+
+/* Equal-width digits only where numbers line up in columns. */
+table,
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }

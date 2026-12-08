@@ -1,11 +1,14 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import type { ReactNode } from "react";
+import { LineChart, RangeProvider, type ChartBand, type ChartMarker, type ChartRef, type ChartSeries, type Pt } from "@/components/chart";
 import { NoData } from "@/components/no-data";
 import { ScenarioExplorer } from "@/components/scenario-explorer";
-import { TimeChart, type ChartLine, type ChartMarker } from "@/components/time-chart";
-import { Card, CohortTag, ComponentBars, RiskBadge, Stat } from "@/components/ui";
+import { Card, Chip, CohortTag, RiskBadge, Stat, type Tone } from "@/components/ui";
 import { getCompany, getCompanyForecast, getTickers, type SeriesPoint } from "@/lib/data";
-import { COST_SOURCE, costPosition, num, pct, ratio, rhoText, sol, usd, usdCompact } from "@/lib/format";
+import { bandLabel, coverRisk, drawdownBand } from "@/lib/evidence";
+import { COST_SOURCE, ageDays, ageText, chance, costPosition, dateText, num, pct, ratio, rhoText, shortfall, sol, usd, usdCompact, type ValueFormat } from "@/lib/format";
 
 const FALLBACK_TICKERS = ["FWDI", "DFDV", "UPXI", "HSDT"];
 
@@ -14,32 +17,51 @@ export async function generateStaticParams() {
   return (tickers.length ? tickers : FALLBACK_TICKERS).map((ticker) => ({ ticker }));
 }
 
-const pick = (series: SeriesPoint[], key: keyof SeriesPoint): [string, number | null][] =>
-  series.map((p) => [p.t, p[key] as number | null]);
+export async function generateMetadata({ params }: PageProps<"/company/[ticker]">): Promise<Metadata> {
+  const { ticker } = await params;
+  return { title: ticker.toUpperCase() };
+}
+
+const pick = (series: SeriesPoint[], key: keyof SeriesPoint): Pt[] => series.map((p) => [p.t, p[key] as number | null]);
 
 const ANNOUNCE_SOURCE: Record<string, string> = {
-  source_url: "press release date",
-  sec_filing: "first 8-K/6-K after the purchase",
-  fixed_lag: "purchase date + 10 weekdays",
+  source_url: "press release",
+  periodic_report: "10-Q/10-K for that quarter",
+  sec_filing: "first 8-K/6-K after",
+  fixed_lag: "est. +10 weekdays",
   manual: "manual",
 };
 
 const FLAG_TEXT: Record<string, (v: unknown) => string> = {
-  shares_age_days: (v) => `share count is ${v} days old`,
+  shares_age_days: (v) => `share count is ${ageText(Number(v))} old`,
   share_count_implausible: () => "market cap under 0.15× the SOL held: the share count still predates an issuance",
-  cash_spent_on_sol: (v) => `cash reduced by $${(Number(v) / 1e6).toFixed(1)}M spent on SOL after the balance-sheet date`,
+  cash_spent_on_sol: (v) => `$${(Number(v) / 1e6).toFixed(1)}M of SOL bought after the balance-sheet date is taken out of its cash`,
+  sol_bought_beyond_cash: (v) =>
+    `of that, $${(Number(v) / 1e6).toFixed(1)}M is more than the cash it reported: paid with new shares or debt that no filing shows yet, so net debt and the cover price may be understated`,
   shares_predate_raise: () => "holdings grew more than 3x since the latest share count: market cap and mNAV not computed",
-  bs_age_days: (v) => `balance sheet is ${v} days old`,
+  bs_age_days: (v) => `balance sheet is ${ageText(Number(v))} old`,
   bs_stale: () => "balance sheet older than two quarters: EV not computed",
   bs_currency: (v) => `balance sheet reported in ${v}: EV not computed`,
-  cost_age_days: (v) => `cost basis last updated ${v} days ago`,
+  cost_age_days: (v) => `cost basis last updated ${ageText(Number(v))} ago`,
   cost_coverage: (v) => `only ${Math.round(Number(v) * 100)}% of SOL bought has a disclosed price`,
   bs_missing_tags: (v) => `no XBRL value this quarter for ${(v as string[]).join(", ")} (counted as 0)`,
+  manual_carried_from: (v) => `includes a balance-sheet item entered by hand for ${v} and carried forward: re-check it against the latest filing`,
   mnav_out_of_range: (v) => `mNAV ${v} outside 0.05–20, hidden`,
   ev_nonpositive: () => "cash exceeds market cap plus debt: EV ≤ 0",
   price_missing: () => "no equity price for this session",
   sol_missing: () => "no SOL price within an hour of the close",
   cg_m_nav: (v) => `CoinGecko's own m_nav: ${v} (different definition, reference only)`,
+};
+
+type ChartSpec = {
+  title: string;
+  subtitle: string;
+  series: ChartSeries[];
+  bands?: ChartBand[];
+  refs?: ChartRef[];
+  markers?: ChartMarker[];
+  format: ValueFormat;
+  log?: boolean;
 };
 
 export default async function CompanyPage({ params }: PageProps<"/company/[ticker]">) {
@@ -49,183 +71,296 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
     if ((await getTickers()).length === 0) return <NoData />;
     notFound();
   }
-  const { info, latest, series, transactions, validation, filings, build } = data;
+  const { info, latest, series, transactions, validation, filings, build, stats } = data;
+  const risk = coverRisk(stats.cover_risk, info.ticker);
+  const band = latest.holdings ? drawdownBand(stats.mnav_drawdowns, "mNAV (market cap)", latest.mnav_mcap) : null;
   const adopted = build?.risk_version ?? null;
   const check = (m: string) => validation.find((r) => r.measure === m && r.target === "maxdd_20");
-  const noteFor = (m: string) => {
+  /** What the drawdown test says about a measure, as a label. */
+  const evidence = (m: string, structural = false) => {
     const r = check(m);
-    if (!r || r.rho == null) return "not validated";
-    return `${r.passes ? "✓ " : ""}ρ ${rhoText(r.rho)}`;
+    if (structural) return <Chip title="The sample has no default, so this cannot be tested against outcomes">structural, not testable yet</Chip>;
+    if (!r || r.rho == null) return <Chip>not tested</Chip>;
+    if (r.passes)
+      return (
+        <Chip tone="accent" title={`Spearman with the next 20-session max drawdown ${rhoText(r.rho, r.ci_lo, r.ci_hi)}`}>
+          anticipated drawdowns · ρ {rhoText(r.rho)}
+        </Chip>
+      );
+    return <Chip title={`Spearman with the next 20-session max drawdown ${rhoText(r.rho, r.ci_lo, r.ci_hi)}`}>no signal in this sample · ρ {rhoText(r.rho)}</Chip>;
   };
+  const hasDebt = latest.net_claims != null && latest.net_claims > 0 && latest.cover_px != null;
   const netCash = latest.net_claims != null && latest.net_claims <= 0;
+  const below = hasDebt && latest.cover_margin != null && latest.cover_margin < 0;
+  const coverTone: Tone = below ? "critical" : hasDebt && latest.cover_margin != null && latest.cover_margin < 0.3 ? "warning" : netCash ? "good" : "neutral";
+  const cp = latest.holdings === 0 ? { text: "sold all", tone: "none" as const, hint: "no SOL left" } : costPosition(latest.cost_cushion, latest.unrealized_pct);
+  const spsChange = latest.sps_change_63 == null ? null : Math.exp(latest.sps_change_63) - 1;
   const fc = await getCompanyForecast(info.ticker);
-  const markers: ChartMarker[] = transactions
-    .filter((t) => t.tx_date >= (series[0]?.t ?? ""))
-    .map((t) => ({ time: t.tx_date, kind: t.type, text: t.type === "sell" ? "sell" : undefined }));
-  const charts: { title: string; subtitle: string; lines: ChartLine[]; format: "usd" | "ratio" | "sol"; baseline?: number; markers?: ChartMarker[] }[] = [
+  const markers: ChartMarker[] = transactions.filter((t) => t.tx_date >= (series[0]?.t ?? "")).map((t) => ({ time: t.tx_date, kind: t.type }));
+  const lastT = series[series.length - 1]?.t ?? latest.session_date;
+  const wideBeta = series.some((p) => p.equity_elasticity != null && p.equity_elasticity > 3);
+
+  const charts: ChartSpec[] = [
     {
-      title: "Share price vs SOL per share",
-      subtitle: "Close (as traded) against the SOL NAV and the EV per share",
-      format: "usd",
-      lines: [
-        { name: "Share price", color: "--foreground", points: pick(series, "close") },
-        { name: "SOL NAV per share", color: "--accent", points: pick(series, "nav_ps") },
-        { name: "EV per share", color: "--muted", points: pick(series, "ev_ps"), dashed: true },
+      title: "mNAV: what the market pays for the SOL",
+      subtitle: `Market cap ÷ value of the SOL held, and the same with net debt added (enterprise value), on a log scale. Above 1× on EV the company is valued above its SOL; the gap between the lines is net debt.${
+        band?.maxdd_20.p50 != null
+          ? ` When market-cap mNAV was ${bandLabel(band)}, as now, the median maximum drawdown over the next 20 sessions was ${pct(band.maxdd_20.p50)} across the core companies.`
+          : ""
+      }`,
+      format: "ratio",
+      log: true,
+      refs: [{ value: 1, label: "parity" }],
+      series: [
+        { name: "mNAV (market cap)", color: "--accent", points: pick(series, "mnav_mcap") },
+        { name: "mNAV (EV)", color: "--foreground", points: pick(series, "mnav"), width: 1.5 },
       ],
     },
     {
-      title: "mNAV",
-      subtitle: "Below 1 the company trades under the value of its SOL",
-      format: "ratio",
-      baseline: 1,
-      lines: [
-        { name: "mNAV (EV)", color: "--accent", points: pick(series, "mnav") },
-        { name: "mNAV (market cap)", color: "--muted", points: pick(series, "mnav_mcap"), dashed: true },
+      title: "SOL against the cover price and the average cost",
+      subtitle: hasDebt
+        ? "Cover price: the SOL price at which the SOL held equals debt + preferred − cash. In the shaded zone the SOL would not repay net debt."
+        : netCash
+          ? "This company has no net debt, so it has no cover price. Average cost is what it paid per SOL."
+          : "No balance sheet in US dollars is available, so no cover price is computed. Average cost is what it paid per SOL.",
+      format: "usd",
+      series: [
+        { name: "SOL at the US close", color: "--accent", points: pick(series, "sol") },
+        { name: "Average cost", color: "--accent-3", points: pick(series, "avg_cost"), step: true, width: 1.5 },
+        ...(series.some((p) => p.cover_px != null)
+          ? [{ name: "Cover price", color: "--high", points: pick(series, "cover_px"), step: true, dashed: true, width: 1.5, fillBelow: true }]
+          : []),
+      ],
+    },
+    {
+      title: "Share price against SOL per share",
+      subtitle: "Close (as traded), the SOL held per share at the SOL price, and enterprise value per share",
+      format: "usd",
+      series: [
+        { name: "Share price", color: "--foreground", points: pick(series, "close") },
+        { name: "SOL value per share", color: "--accent", points: pick(series, "nav_ps") },
+        { name: "EV per share", color: "--muted", points: pick(series, "ev_ps"), dashed: true, width: 1.5 },
       ],
     },
     {
       title: "SOL holdings",
-      subtitle: "As announced; arrows mark purchases and sales",
+      subtitle: "Counted from the session after each announcement or filing",
       format: "sol",
       markers,
-      lines: [{ name: "SOL held", color: "--accent-2", points: pick(series, "holdings"), step: true }],
-    },
-    {
-      title: "SOL vs average cost and cover price",
-      subtitle: "Cover price: the SOL price at which the SOL held equals debt + preferred − cash",
-      format: "usd",
-      lines: [
-        { name: "SOL", color: "--accent", points: pick(series, "sol") },
-        { name: "Average cost", color: "--accent-3", points: pick(series, "avg_cost"), step: true },
-        { name: "Cover price", color: "--high", points: pick(series, "cover_px"), step: true, dashed: true },
-      ],
+      series: [{ name: "SOL held", color: "--accent-2", points: pick(series, "holdings"), step: true }],
     },
     {
       title: "Sensitivity to SOL",
-      subtitle: "60-session β with its 95% interval, and EV ÷ market cap: the β implied by the balance sheet if mNAV (EV) stayed constant",
-      format: "ratio",
-      baseline: 1,
-      lines: [
+      subtitle: `60-session β with its 95% interval, against EV ÷ market cap: the β the balance sheet implies if mNAV (EV) stayed constant${wideBeta ? " (log scale)" : ""}.`,
+      format: "plain",
+      log: wideBeta,
+      refs: [{ value: 1, label: "β = 1" }],
+      bands: [{ name: "95% interval", color: "--accent", lo: pick(series, "beta_lo"), hi: pick(series, "beta_hi") }],
+      series: [
         { name: "β60", color: "--accent", points: pick(series, "beta_60") },
-        { name: "95% interval", color: "--accent", points: pick(series, "beta_lo"), dashed: true },
-        { name: " ", color: "--accent", points: pick(series, "beta_hi"), dashed: true },
-        { name: "EV ÷ market cap", color: "--accent-3", points: pick(series, "equity_elasticity") },
+        { name: "EV ÷ market cap", color: "--accent-3", points: pick(series, "equity_elasticity"), width: 1.5 },
       ],
     },
   ];
   const flags = Object.entries(latest.flags ?? {}).filter(([k]) => k in FLAG_TEXT);
+  const lastSale = transactions.find((t) => t.type === "sell");
+  const holdingsAge = ageDays(latest.holdings_as_of, latest.session_date);
+  const beyondCash = typeof latest.flags?.sol_bought_beyond_cash === "number" ? latest.flags.sol_bought_beyond_cash : null;
+  const readings: { label: string; reading: ReactNode; text: ReactNode; chip: ReactNode }[] = [
+    {
+      label: "Valuation: mNAV on market cap",
+      reading: (
+        <>
+          {ratio(latest.mnav_mcap)}{" "}
+          <span className="text-sm font-normal text-muted">· {latest.mnav == null ? "no enterprise value" : `${ratio(latest.mnav)} with net debt (EV)`}</span>
+        </>
+      ),
+      text:
+        band?.maxdd_20.p50 != null
+          ? `When it was ${bandLabel(band)}, the median maximum drawdown over the next 20 sessions was ${pct(band.maxdd_20.p50)} (middle half ${pct(band.maxdd_20.p25)} to ${pct(band.maxdd_20.p75)}; ${band.maxdd_20.n} sessions of the core companies).`
+          : "No history at this level to compare with.",
+      chip: evidence("mNAV (market cap)"),
+    },
+    {
+      label: "Leverage: SOL against the cover price",
+      reading: netCash ? "Net cash" : !hasDebt || latest.cover_margin == null ? "–" : below ? `SOL ${pct(shortfall(latest.cover_margin), 0, false)} under ${usd(latest.cover_px, 2)}` : `${usd(latest.cover_px, 2)} · SOL ${pct(-latest.cover_margin)} away`,
+      text: netCash
+        ? "Cash exceeds debt and preferred stock, so no SOL price leaves the SOL short of them."
+        : risk
+          ? `SOL has ${below ? "risen" : "fallen"} that far within 4 weeks ${chance(risk.cover["28"].p)} of the time and within 12 weeks ${chance(risk.cover["84"].p)}, at today's volatility.`
+          : "Balance sheet not usable.",
+      chip: evidence("solvency", true),
+    },
+    {
+      label: "Dilution: SOL per share over 3 months",
+      reading: pct(spsChange),
+      text: spsChange == null ? "Share count not comparable over the period." : spsChange < 0 ? "Issuance outpaced SOL purchases: each share now stands for less SOL." : "SOL grew at least as fast as the share count.",
+      chip: evidence("dilution"),
+    },
+    {
+      label: "Sensitivity: β to SOL over 60 sessions",
+      reading: (
+        <>
+          {num(latest.beta_60, 2)}
+          {latest.beta_60_se != null && <span className="text-sm font-normal text-muted"> ±{num(1.96 * latest.beta_60_se, 2)}</span>}
+        </>
+      ),
+      text:
+        latest.equity_elasticity == null
+          ? "No enterprise value to compare with."
+          : `${latest.corr_60 == null ? "" : `SOL explained ${Math.round(latest.corr_60 ** 2 * 100)}% of the stock's daily variance over those sessions (R²). `}The balance sheet alone would imply a β of ${num(latest.equity_elasticity, 2)} (EV ÷ market cap)${latest.equity_elasticity > 2 * (latest.beta_60 ?? 1) ? ": the market does not treat the debt as fixed" : ""}. A constant 1 has predicted next quarter's β better than the measured value.`,
+      chip: evidence("market sensitivity"),
+    },
+  ];
 
   return (
     <div className="space-y-6">
-      <section className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <Link href="/" className="text-xs text-muted hover:underline">
-            ← Overview
-          </Link>
-          <h1 className="mt-1 text-2xl font-semibold tracking-tight">
-            {info.name} <span className="text-muted">· {info.ticker}</span>
+      <section>
+        <Link href="/" className="text-xs text-muted hover:underline">
+          ← Overview
+        </Link>
+        <div className="mt-1 flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
+          <h1 className="text-[26px] font-semibold leading-tight tracking-tight">
+            {info.name} <span className="font-mono text-xl text-muted">{info.ticker}</span>
           </h1>
-          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted">
-            <CohortTag cohort={info.cohort} />
-            <span>{info.exchange}</span>
-            <span>first SOL purchase {info.pivot_date}</span>
-            {info.cik && (
-              <a className="underline" target="_blank" rel="noreferrer" href={`https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=${info.cik}`}>
-                SEC filings
-              </a>
-            )}
-            {info.xstock_symbol && <span>xStock {info.xstock_symbol}</span>}
-            {info.lst_symbol && <span>LST {info.lst_symbol}</span>}
-          </div>
+          <div className="text-xs text-muted">as of the {dateText(latest.session_date)} US close</div>
         </div>
-        <div className="text-right">
-          {adopted ? (
-            <>
-              <div className="text-xs uppercase tracking-wide text-muted">Risk score {adopted}</div>
-              <div className="mt-1 text-3xl">
-                <RiskBadge score={latest.risk_score} />
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="text-xs uppercase tracking-wide text-muted">SOL cover price</div>
-              <div className={`mt-1 text-2xl font-semibold ${!netCash && latest.cover_margin != null && latest.cover_margin < 0 ? "text-high" : ""}`}>
-                {latest.net_claims == null ? "–" : netCash ? "net cash" : usd(latest.cover_px, 2)}
-              </div>
-            </>
+        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
+          <CohortTag cohort={info.cohort} />
+          <span>{info.exchange}</span>
+          <span>first SOL purchase {dateText(info.pivot_date)}</span>
+          {info.cik && (
+            <a className="underline" target="_blank" rel="noreferrer" href={`https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=${info.cik}`}>
+              SEC filings
+            </a>
           )}
-          <div className="mt-1 text-xs text-muted">as of {latest.session_date}</div>
+          {info.xstock_symbol && <span>xStock {info.xstock_symbol}</span>}
+          {info.lst_symbol && <span>LST {info.lst_symbol}</span>}
+          {adopted && (
+            <span className="inline-flex items-center gap-1">
+              Risk score {adopted} <RiskBadge score={latest.risk_score} />
+            </span>
+          )}
         </div>
       </section>
 
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-6">
+        <Stat
+          tone="accent"
+          label="mNAV"
+          value={
+            <span className="block text-lg leading-snug">
+              <span className="block whitespace-nowrap">
+                {ratio(latest.mnav_mcap)} <span className="text-xs font-normal text-muted">market cap</span>
+              </span>
+              <span className="block whitespace-nowrap">
+                {ratio(latest.mnav)} <span className="text-xs font-normal text-muted">with net debt (EV)</span>
+              </span>
+            </span>
+          }
+          hint={latest.mnav == null ? "no enterprise value without a balance sheet" : latest.mnav > 1 ? "valued above its SOL on EV" : "valued below its SOL on EV"}
+        />
+        <Stat
+          tone={coverTone}
+          label="SOL cover price"
+          value={latest.net_claims == null ? "–" : netCash ? "net cash" : usd(latest.cover_px, 2)}
+          hint={
+            latest.net_claims == null
+              ? "no usable balance sheet"
+              : netCash
+                ? "cash exceeds debt and preferred"
+                : `${below ? `SOL at ${usd(latest.sol)} is ${pct(shortfall(latest.cover_margin as number), 0, false)} under it` : `SOL at ${usd(latest.sol)} is ${pct(-(latest.cover_margin as number))} away`}${
+                    risk?.cover["84"].p != null ? ` · SOL has ${below ? "risen" : "fallen"} that far within 12 weeks ${chance(risk.cover["84"].p)} of the time` : ""
+                  }`
+          }
+        />
         <Stat
           label="SOL held"
           value={sol(latest.holdings)}
-          hint={latest.holdings_as_of ? `${latest.holdings_source === "xbrl" ? "10-Q/10-K" : "CoinGecko"}, ${latest.holdings_as_of}` : undefined}
-        />
-        <Stat label="SOL value" value={usdCompact(latest.nav)} hint={`at ${usd(latest.sol)}`} />
-        <Stat label="mNAV (EV)" value={ratio(latest.mnav)} hint={`market cap only ${ratio(latest.mnav_mcap)}`} />
-        <Stat label="Avg cost" value={usd(latest.avg_cost, 0)} hint={latest.cost_source ? `${COST_SOURCE[latest.cost_source] ?? latest.cost_source}${latest.cost_as_of ? `, ${latest.cost_as_of}` : ""}` : undefined} />
-        <Stat
-          label="SOL vs cost"
-          value={costPosition(latest.cost_cushion, latest.unrealized_pct).text}
-          hint={costPosition(latest.cost_cushion, latest.unrealized_pct).hint ?? "cost basis not reliable"}
+          hint={`${usdCompact(latest.nav)}${latest.holdings_as_of ? ` · ${latest.holdings_source === "xbrl" ? "10-Q/10-K" : "CoinGecko"}, ${dateText(latest.holdings_as_of)}` : ""}${
+            holdingsAge != null && holdingsAge > 120 ? ` (${ageText(holdingsAge)} old)` : ""
+          }`}
         />
         <Stat
-          label="Beta 60d"
+          label="SOL vs average cost"
+          value={cp.tone === "none" ? cp.text : pct(latest.unrealized_pct)}
+          hint={latest.avg_cost == null ? "cost basis not reliable" : `paid ${usd(latest.avg_cost, 0)} per SOL (${COST_SOURCE[latest.cost_source ?? ""] ?? latest.cost_source})`}
+        />
+        <Stat
+          label="β to SOL, 60 sessions"
           value={
             <>
               {num(latest.beta_60, 2)}
               {latest.beta_60_se != null && <span className="text-sm font-normal text-muted"> ±{num(1.96 * latest.beta_60_se, 2)}</span>}
             </>
           }
-          hint={`shrunk ${num(latest.beta_60_shrunk, 2)} · downside ${num(latest.downside_beta_60, 2)}`}
+          hint={`${latest.corr_60 == null ? "" : `SOL explains ${Math.round(latest.corr_60 ** 2 * 100)}% of its daily moves · `}balance sheet implies ${num(latest.equity_elasticity, 2)}`}
+        />
+        <Stat
+          label="SOL per share, 3 months"
+          value={pct(spsChange)}
+          hint={spsChange == null ? "share count not comparable" : spsChange < 0 ? "issuance outpaced SOL purchases" : "SOL grew faster than the share count"}
         />
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        {charts.map((c) => (
-          <Card key={c.title} title={c.title} subtitle={c.subtitle}>
-            <TimeChart lines={c.lines} markers={c.markers} baseline={c.baseline} format={c.format} />
+      <RangeProvider anchor={lastT} label={`History from the first SOL purchase (${dateText(info.pivot_date)}); every point uses only what was public at that close.`}>
+        <div className="grid gap-4 lg:grid-cols-2">
+          {charts.map((c) => (
+            <Card key={c.title} title={c.title} subtitle={c.subtitle}>
+              <LineChart ranged series={c.series} bands={c.bands} refs={c.refs} markers={c.markers} format={c.format} log={c.log} />
+            </Card>
+          ))}
+          <Card
+            title="Four readings, and what the tests say about each"
+            subtitle={
+              <>
+                Each measure was tested against the maximum drawdown of the next 20 sessions across the core companies.{" "}
+                {adopted ? `Composite score ${adopted} passed and is shown above.` : "No composite score passed, so none is shown."}{" "}
+                <Link href="/methodology#validation" className="underline">
+                  Validation
+                </Link>
+              </>
+            }
+          >
+            {!latest.holdings && (
+              <p className="mb-3 rounded-lg bg-surface-2 p-3 text-sm leading-relaxed">
+                {info.name} holds no SOL as of this session{lastSale ? ` (last sale ${dateText(lastSale.tx_date)})` : ""}. It stays on the dashboard so
+                that the sample is not limited to companies that kept their treasury; the readings below no longer apply.
+              </p>
+            )}
+            <dl className={`divide-y divide-border/70 ${latest.holdings ? "" : "opacity-50"}`}>
+              {readings.map((r) => (
+                <div key={r.label} className="py-3 first:pt-0 last:pb-0">
+                  <dt className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                    <span className="text-xs font-medium text-muted">{r.label}</span>
+                    {r.chip}
+                  </dt>
+                  <dd className="mt-1">
+                    <div className="text-base font-semibold">{r.reading}</div>
+                    <p className="mt-0.5 text-xs leading-relaxed text-muted">{r.text}</p>
+                  </dd>
+                </div>
+              ))}
+            </dl>
           </Card>
-        ))}
+        </div>
+      </RangeProvider>
+
+      {fc && fc.rows.length > 0 && (
         <Card
-          title="Risk components (weights v2a)"
+          id="scenarios"
+          title="Share price under SOL scenarios, next 20 sessions"
           subtitle={
             <>
-              0 = low, 100 = high, fixed bands. The note is each component&apos;s Spearman correlation with the next 20-session
-              max drawdown across the core companies (negative = it anticipated drawdowns; ✓ = passed).{" "}
-              {adopted ? `Composite ${adopted} adopted.` : "No composite passed, so none is shown."}{" "}
-              <Link href="/methodology#validation" className="underline">
-                Validation
+              Share-price quantiles conditioned on each SOL path from the {dateText(fc.origin)} close:{" "}
+              {fc.model_ver.includes("+beta") ? "Chronos-2 averaged with a β line (last price + β × the SOL path)" : "Chronos-2"}. Read each row as
+              &ldquo;if SOL does this&rdquo;, not as a prediction of SOL: the SOL model does not beat a random walk.{" "}
+              <Link href="/methodology#backtest" className="underline">
+                How accurate this is
               </Link>
             </>
           }
-        >
-          <ComponentBars
-            parts={[
-              { label: "Premium (mNAV)", score: latest.score_premium, weight: 30, note: noteFor("premium") },
-              { label: "Solvency", score: latest.score_solvency, weight: 35, note: noteFor("solvency") },
-              { label: "SOL per share", score: latest.score_dilution, weight: 20, note: noteFor("dilution") },
-              { label: "Sensitivity (β)", score: latest.score_sensitivity, weight: 15, note: noteFor("market sensitivity") },
-            ]}
-          />
-        </Card>
-      </div>
-
-      {fc && (
-        <Card
-          title="SOL scenarios, next 20 sessions"
-          subtitle={
-            <>
-              Share-price quantiles conditioned on each SOL path, from the {fc.origin} close ({fc.model_ver}):{" "}
-              {fc.model_ver.includes("+beta") ? "Chronos-2 averaged with a β line (last price + β × the SOL path)" : "Chronos-2"}. In the
-              backtest these conditional forecasts are much more
-              accurate when the SOL path is right than a random walk, so read them as &ldquo;if SOL does X&rdquo;, not as a
-              prediction of SOL. See <Link href="/methodology#experiments" className="underline">Methodology</Link>.
-            </>
-          }
+          action={<span className="font-mono text-muted">{fc.model_ver}</span>}
         >
           <ScenarioExplorer
             ticker={info.ticker}
@@ -235,13 +370,15 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
             sol={fc.sol}
             mnavNow={latest.mnav}
             origin={fc.origin}
+            coverPx={hasDebt ? latest.cover_px : null}
+            backtest={fc.backtest}
           />
         </Card>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-[1fr_2fr]">
-        <Card title="Enterprise value" subtitle={latest.bs_as_of ? `Balance sheet as of ${latest.bs_as_of} (carrying amounts)` : "No usable balance sheet"}>
-          <dl className="grid grid-cols-[1fr_auto] gap-y-1.5 text-sm">
+      <div className="grid gap-4 lg:grid-cols-[1fr_1.7fr]">
+        <Card title="Enterprise value and net debt" subtitle={latest.bs_as_of ? `Balance sheet as of ${dateText(latest.bs_as_of)} (carrying amounts)` : "No usable balance sheet"}>
+          <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1.5 text-sm tabular-nums">
             <dt className="text-muted">Market cap</dt>
             <dd className="text-right">{usdCompact(latest.market_cap)}</dd>
             <dt className="text-muted">+ Debt</dt>
@@ -250,57 +387,89 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
             <dd className="text-right">{usdCompact(latest.preferred)}</dd>
             <dt className="text-muted">− Cash</dt>
             <dd className="text-right">{usdCompact(latest.cash)}</dd>
-            <dt className="border-t border-border pt-1.5 font-medium">EV</dt>
+            <dt className="border-t border-border pt-1.5 font-medium">Enterprise value</dt>
             <dd className="border-t border-border pt-1.5 text-right font-medium">{usdCompact(latest.ev)}</dd>
-            <dt className="text-muted">Shares</dt>
-            <dd className="text-right">
-              {num(latest.shares)} <span className="text-xs text-muted">({latest.shares_source}, {latest.shares_as_of})</span>
-            </dd>
-            <dt className="mt-2 border-t border-border pt-1.5 text-muted">Net debt (debt + pref. − cash)</dt>
-            <dd className="mt-2 border-t border-border pt-1.5 text-right">{usdCompact(latest.net_claims)}</dd>
-            <dt className="text-muted">Net debt ÷ SOL value</dt>
-            <dd className={`text-right ${latest.ltv != null && latest.ltv > 1 ? "font-medium text-high" : ""}`}>
-              {latest.ltv == null ? "–" : netCash ? "net cash" : ratio(latest.ltv)}
-            </dd>
-            <dt className="text-muted">SOL cover price</dt>
-            <dd className="text-right">
-              {netCash ? "–" : usd(latest.cover_px, 2)}
-              {!netCash && latest.cover_margin != null && (
-                <span className="ml-1 text-xs text-muted">{latest.cover_margin < 0 ? "SOL is below it" : `reached at SOL ${pct(-latest.cover_margin)}`}</span>
-              )}
-            </dd>
-            {latest.locked_share != null && latest.locked_share > 0 && (
+            <dt className="text-muted">÷ SOL value</dt>
+            <dd className="text-right">{usdCompact(latest.nav)}</dd>
+            <dt className="font-medium">= mNAV (EV)</dt>
+            <dd className="text-right font-medium">{ratio(latest.mnav)}</dd>
+
+            <dt className="mt-3 border-t border-border pt-2 text-muted">Net debt (debt + preferred − cash)</dt>
+            <dd className="mt-3 border-t border-border pt-2 text-right">{usdCompact(latest.net_claims)}</dd>
+            <dt className="text-muted">÷ SOL held</dt>
+            <dd className="text-right">{sol(latest.holdings)}</dd>
+            <dt className="font-medium">= Cover price</dt>
+            <dd className={`text-right font-medium ${below ? "text-high" : ""}`}>{latest.net_claims == null ? "–" : netCash ? "net cash" : usd(latest.cover_px, 2)}</dd>
+            {beyondCash != null && latest.net_claims != null && latest.holdings ? (
               <>
-                <dt className="text-muted">Locked SOL ({pct(latest.locked_share, 0, false)})</dt>
-                <dd className="text-right">
-                  {netCash ? "–" : <>cover {usd(latest.cover_px_liquid, 2)} with unlocked SOL only</>}
-                </dd>
+                <dt className="text-muted" title="SOL bought since the balance sheet beyond the cash it showed. If that was borrowed rather than raised by selling shares, net debt is higher by this amount.">
+                  if the {usdCompact(beyondCash)} of SOL bought since was borrowed
+                </dt>
+                <dd className="text-right text-medium">up to {usd((Math.max(latest.net_claims, 0) + beyondCash) / latest.holdings, 2)}</dd>
+              </>
+            ) : null}
+            {hasDebt && latest.locked_share != null && latest.locked_share > 0 && (
+              <>
+                <dt className="text-muted">with unlocked SOL only ({pct(1 - latest.locked_share, 0, false)})</dt>
+                <dd className="text-right">{usd(latest.cover_px_liquid, 2)}</dd>
               </>
             )}
-            <dt className="text-muted">EV ÷ market cap vs β60</dt>
+            {risk && (
+              <>
+                <dt className="text-muted">
+                  SOL has {risk.cover.direction === "recover" ? "risen" : "fallen"} that far within 4 / 12 weeks
+                  <Link href="/methodology#cover-risk" className="ml-1 underline">
+                    how
+                  </Link>
+                </dt>
+                <dd className="text-right">
+                  {chance(risk.cover["28"].p)} / {chance(risk.cover["84"].p)}
+                </dd>
+                {risk.cover_liquid && (
+                  <>
+                    <dt className="text-muted">same, to the unlocked-SOL cover price</dt>
+                    <dd className="text-right">
+                      {chance(risk.cover_liquid["28"].p)} / {chance(risk.cover_liquid["84"].p)}
+                    </dd>
+                  </>
+                )}
+              </>
+            )}
+            <dt className="text-muted">Net debt ÷ SOL value</dt>
+            <dd className={`text-right ${latest.ltv != null && latest.ltv > 1 ? "font-medium text-high" : ""}`}>{latest.ltv == null ? "–" : netCash ? "net cash" : ratio(latest.ltv)}</dd>
+
+            <dt className="mt-3 border-t border-border pt-2 text-muted">Shares</dt>
+            <dd className="mt-3 border-t border-border pt-2 text-right">{num(latest.shares)}</dd>
+            <dt className="text-muted">EV ÷ market cap (implied β) vs β60</dt>
             <dd className="text-right">
               {num(latest.equity_elasticity, 2)} vs {num(latest.beta_60, 2)}
             </dd>
           </dl>
+          <p className="mt-2 text-xs text-muted">
+            Shares from {latest.shares_source ?? "–"}, {dateText(latest.shares_as_of)}.
+          </p>
           {flags.length > 0 && (
-            <ul className="mt-4 space-y-1 border-t border-border pt-3 text-xs text-muted">
-              {flags.map(([k, v]) => (
-                <li key={k}>• {FLAG_TEXT[k](v)}</li>
-              ))}
-            </ul>
+            <div className="mt-3 border-t border-border pt-3">
+              <div className="text-xs font-medium">Data notes</div>
+              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-xs text-muted">
+                {flags.map(([k, v]) => (
+                  <li key={k}>{FLAG_TEXT[k](v)}</li>
+                ))}
+              </ul>
+            </div>
           )}
         </Card>
 
         <Card title="Purchases and sales" subtitle="From CoinGecko's transaction history. Each one counts from the session after its announcement.">
-          <div className="-mx-4 max-h-96 overflow-auto sm:mx-0">
-            <table className="w-full min-w-[40rem] text-sm">
+          <div className="-mx-4 max-h-[26rem] overflow-auto sm:mx-0">
+            <table className="w-full min-w-[36rem] text-sm">
               <thead className="sticky top-0 bg-surface">
                 <tr className="border-b border-border text-left text-xs text-muted">
                   <th className="py-2 pl-4 pr-2 font-medium sm:pl-0">Date</th>
-                  <th className="px-2 font-medium text-right">Change</th>
-                  <th className="px-2 font-medium text-right">Balance</th>
-                  <th className="px-2 font-medium text-right">Price</th>
-                  <th className="px-2 pr-4 font-medium sm:pr-0">Announced</th>
+                  <th className="px-2 text-right font-medium">Change (SOL)</th>
+                  <th className="px-2 text-right font-medium">Balance</th>
+                  <th className="px-2 text-right font-medium">Price</th>
+                  <th className="px-2 pr-4 font-medium sm:pr-0">Known to the market</th>
                 </tr>
               </thead>
               <tbody>
@@ -315,22 +484,27 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
                         t.tx_date
                       )}
                     </td>
-                    <td className={`px-2 text-right ${t.type === "sell" ? "text-high" : "text-low"}`}>
+                    <td className="px-2 text-right">
+                      <span aria-hidden className={`mr-1 text-[9px] ${t.type === "sell" ? "text-high" : "text-low"}`}>
+                        {t.type === "sell" ? "▼" : "▲"}
+                      </span>
                       {t.holding_net_change > 0 ? "+" : ""}
                       {num(t.holding_net_change)}
                     </td>
                     <td className="px-2 text-right">
                       {num(t.holding_balance)}
                       {t.unattributed_change != null && Math.abs(t.unattributed_change) > 100 && (
-                        <span className="ml-1 text-xs text-medium" title="balance moved more than the reported change">
-                          ({t.unattributed_change > 0 ? "+" : ""}
-                          {num(t.unattributed_change)} unexplained)
-                        </span>
+                        <div className="text-xs text-medium" title="The balance moved more than the reported change">
+                          {t.unattributed_change > 0 ? "+" : ""}
+                          {num(t.unattributed_change)} unexplained
+                        </div>
                       )}
                     </td>
-                    <td className="px-2 text-right">{t.value_usd ? usd(t.value_usd / Math.abs(t.holding_net_change), 2) : <span className="text-muted">n/d</span>}</td>
+                    <td className="px-2 text-right">{t.value_usd ? usd(t.value_usd / Math.abs(t.holding_net_change), 2) : <span className="text-muted">not disclosed</span>}</td>
                     <td className="px-2 pr-4 text-xs text-muted sm:pr-0">
-                      {t.announced_date} · {ANNOUNCE_SOURCE[t.announced_date_source ?? ""] ?? "unknown"}
+                      {t.announced_date_source === "fixed_lag" && t.first_seen && t.announced_date && t.first_seen <= t.announced_date
+                        ? `${t.first_seen} · first listed by CoinGecko`
+                        : `${t.announced_date} · ${ANNOUNCE_SOURCE[t.announced_date_source ?? ""] ?? "unknown"}`}
                     </td>
                   </tr>
                 ))}
@@ -350,50 +524,55 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
                 <thead>
                   <tr className="border-b border-border text-left text-xs text-muted">
                     <th className="py-2 pl-4 pr-2 font-medium sm:pl-0">Quarter end</th>
-                    <th className="px-2 font-medium text-right">SOL in filing</th>
-                    <th className="px-2 font-medium text-right">CoinGecko</th>
-                    <th className="px-2 font-medium text-right">Cost per SOL</th>
-                    <th className="px-2 font-medium text-right">Locked</th>
+                    <th className="px-2 text-right font-medium">SOL in filing</th>
+                    <th className="px-2 text-right font-medium">CoinGecko</th>
+                    <th className="px-2 text-right font-medium">Cost per SOL</th>
+                    <th className="px-2 text-right font-medium">Locked</th>
                     <th className="px-2 pr-4 font-medium sm:pr-0">Filed</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {filings.map((q) => (
-                    <tr key={q.period_end} className="border-b border-border/60 whitespace-nowrap last:border-0">
-                      <td className="py-1.5 pl-4 pr-2 sm:pl-0">{q.period_end}</td>
-                      <td className="px-2 text-right">{q.units_source === "xbrl" ? num(q.sol_units) : <span className="text-muted">not counted</span>}</td>
-                      <td className={`px-2 text-right ${q.units_source === "xbrl" && q.cg_holdings && q.sol_units && Math.abs(q.sol_units / q.cg_holdings - 1) > 0.05 ? "text-medium" : "text-muted"}`}>
-                        {num(q.cg_holdings)}
-                      </td>
-                      <td className="px-2 text-right">
-                        {q.cost_per_sol == null ? (
-                          <span className="text-muted">–</span>
-                        ) : q.cost_usable ? (
-                          <>
-                            {usd(q.cost_per_sol, 2)}
-                            {q.cost_source === "manual" && <span className="ml-1 text-xs text-muted">from text</span>}
-                          </>
-                        ) : (
-                          <span className="text-muted" title="the filing does not count the SOL behind this cost">
-                            not used
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-2 text-right">{q.locked_share == null ? "–" : pct(q.locked_share, 0, false)}</td>
-                      <td className="px-2 pr-4 text-xs text-muted sm:pr-0">
-                        {q.source_url ? (
-                          <a className="underline" href={q.source_url} target="_blank" rel="noreferrer">
-                            {q.filed_at}
-                          </a>
-                        ) : (
-                          q.filed_at
-                        )}
-                      </td>
-                    </tr>
-                  ))}
+                  {filings.map((q) => {
+                    const differs = q.units_source === "xbrl" && q.cg_holdings && q.sol_units && Math.abs(q.sol_units / q.cg_holdings - 1) > 0.05;
+                    return (
+                      <tr key={q.period_end} className="border-b border-border/60 whitespace-nowrap last:border-0">
+                        <td className="py-1.5 pl-4 pr-2 sm:pl-0">{q.period_end}</td>
+                        <td className="px-2 text-right">{q.units_source === "xbrl" ? num(q.sol_units) : <span className="text-muted">not counted</span>}</td>
+                        <td className="px-2 text-right text-muted" title={differs ? "CoinGecko's balance differs from the filing by more than 5%" : undefined}>
+                          {num(q.cg_holdings)}
+                          {differs && <span className="ml-1 text-medium">◆</span>}
+                        </td>
+                        <td className="px-2 text-right">
+                          {q.cost_per_sol == null ? (
+                            <span className="text-muted">–</span>
+                          ) : q.cost_usable ? (
+                            <>
+                              {usd(q.cost_per_sol, 2)}
+                              {q.cost_source === "manual" && <span className="ml-1 text-xs text-muted">from text</span>}
+                            </>
+                          ) : (
+                            <span className="text-muted" title="the filing does not count the SOL behind this cost">
+                              not used
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-2 text-right">{q.locked_share == null ? "–" : pct(q.locked_share, 0, false)}</td>
+                        <td className="px-2 pr-4 text-xs text-muted sm:pr-0">
+                          {q.source_url ? (
+                            <a className="underline" href={q.source_url} target="_blank" rel="noreferrer">
+                              {q.filed_at}
+                            </a>
+                          ) : (
+                            q.filed_at
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
+            <p className="mt-2 text-xs text-muted">◆ CoinGecko&apos;s balance differs from the filing by more than 5%; the filing is used.</p>
           </Card>
         )}
       </div>

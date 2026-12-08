@@ -1,206 +1,278 @@
 import Link from "next/link";
 import { LivePrice } from "@/components/live-price";
 import { NoData } from "@/components/no-data";
-import { Card, CohortTag, RiskBadge, Sparkline, Stat } from "@/components/ui";
-import { getOverview, type CompanyRow } from "@/lib/data";
-import { COST_SOURCE, ageDays, costPosition, num, pct, ratio, rhoText, sol, usd, usdCompact } from "@/lib/format";
+import { RiskBoard } from "@/components/risk-board";
+import { StressMatrix } from "@/components/stress-matrix";
+import { Card, Chip, Stat } from "@/components/ui";
+import { getOverview, getStress, type CompanyRow } from "@/lib/data";
+import { bandLabel, coverRisk, drawdownBand, leadValuation, valuationEvidence } from "@/lib/evidence";
+import { chance, dateText, num, pct, ratio, rhoText, shortfall, sol, usd, usdCompact } from "@/lib/format";
 
 // Inputs older than this are dimmed in the table (they are still used; see the title text).
 const STALE_DAYS = 120;
+const HOLDERS_SHOWN = 12;
 
-function Cover({ c }: { c: CompanyRow }) {
-  if (c.net_claims == null || c.cover_px == null) return <span className="text-muted">–</span>;
-  if (c.net_claims <= 0) return <span className="text-low">net cash</span>;
-  const below = c.sol != null && c.sol < c.cover_px;
-  return (
-    <span className={below ? "font-medium text-high" : c.cover_margin != null && c.cover_margin < 0.3 ? "text-medium" : ""}>
-      {usd(c.cover_px, 0)}
-      <span className="ml-1 text-xs text-muted">{c.cover_margin == null ? "" : below ? "SOL below" : `at SOL ${pct(-c.cover_margin)}`}</span>
-    </span>
-  );
+const list = (items: string[]) => (items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`);
+
+/** Closest to (or furthest below) the cover price first; net cash next; companies without a balance sheet last. */
+function bySolvency(a: CompanyRow, b: CompanyRow) {
+  const rank = (c: CompanyRow) => (c.net_claims == null ? 3 : c.net_claims <= 0 ? 2 : c.cover_margin == null ? 3 : 1);
+  if (rank(a) !== rank(b)) return rank(a) - rank(b);
+  if (rank(a) === 1) return (a.cover_margin as number) - (b.cover_margin as number);
+  return (b.nav ?? 0) - (a.nav ?? 0);
 }
 
 export default async function Home() {
-  const data = await getOverview();
+  const [data, stress] = await Promise.all([getOverview(), getStress()]);
   if (!data) return <NoData />;
-  const { build, companies, sparklines, holders, holdersFetchedAt, validation } = data;
-  const modeled = new Set(companies.map((c) => c.cg_symbol));
-  const totalHeld = holders.reduce((s, h) => s + h.total_holdings, 0);
-  const totalValue = holders.reduce((s, h) => s + (h.total_current_value_usd ?? 0), 0);
+  const { build, sparklines, holders, holdersFetchedAt, validation } = data;
+  const companies = [...data.companies].sort(bySolvency);
+  const core = companies.filter((c) => c.cohort === "core");
+  const modeled = new Map(companies.map((c) => [c.cg_symbol, c.ticker]));
   const holding = holders.filter((h) => h.total_holdings > 0);
-  const session = companies[0]?.session_date;
+  const totalHeld = holding.reduce((s, h) => s + h.total_holdings, 0);
+  const totalValue = holding.reduce((s, h) => s + (h.total_current_value_usd ?? 0), 0);
+  const session = companies[0]?.session_date ?? "";
   const solClose = companies[0]?.sol ?? null;
   const warnings = build?.checks.filter((c) => !c.ok && c.severity === "warn") ?? [];
   const adopted = build?.risk_version ?? null;
   const v = (m: string) => validation.find((r) => r.measure === m && r.target === "maxdd_20");
-  const mnavCheck = v("mNAV (EV)");
   const scores = ["v1", "v2a", "v2b"].map(v).filter((r) => r != null);
-  const stale = (asOf: string | null) => {
-    const a = ageDays(asOf, session);
-    return a != null && a > STALE_DAYS;
-  };
+  const evidence = valuationEvidence(validation);
+  const lead = leadValuation(validation);
+  const other = evidence.find((e) => e.measure !== lead?.measure && e.passes20);
+  const r2 = core.map((c) => c.corr_60).filter((v): v is number => v != null).map((v) => v ** 2);
+  const cover = data.stats.cover_risk;
+  const drawdowns = data.stats.mnav_drawdowns;
+  // the drawdowns that followed today's level of the validated measure, for the legend
+  const bandsNow = [...new Map(core.map((c) => drawdownBand(drawdowns, "mNAV (market cap)", c.mnav_mcap)).filter((b) => b?.maxdd_20.p50 != null).map((b) => [b!.lo, b!])).values()];
+  const topBand = drawdowns?.measures?.["mNAV (market cap)"]?.filter((b) => b.maxdd_20.p50 != null).at(-1);
+  const reach = (ticker: string) => coverRisk(cover, ticker)?.cover["84"].p ?? null;
+
+  // the three findings the page leads with
+  const indebted = core.filter((c) => c.net_claims != null && c.net_claims > 0 && c.cover_px != null && c.cover_margin != null);
+  const below = indebted.filter((c) => (c.cover_margin as number) < 0);
+  const nearest = indebted.filter((c) => (c.cover_margin as number) >= 0).sort((a, b) => (a.cover_margin as number) - (b.cover_margin as number))[0];
+  const premium = core.filter((c) => c.mnav != null && c.mnav > 1);
+  const discount = core.filter((c) => c.mnav != null && c.mnav <= 1);
 
   return (
     <div className="space-y-6">
-      <section className="space-y-3">
-        <h1 className="text-2xl font-semibold tracking-tight">How exposed are SOL treasury companies to SOL?</h1>
-        <p className="max-w-3xl text-sm text-muted">
-          Daily metrics for public companies that hold SOL. <strong className="text-foreground">mNAV</strong> is enterprise
-          value (market cap + debt + preferred − cash) divided by the value of the SOL held.{" "}
-          <strong className="text-foreground">Cover price</strong> is the SOL price at which the SOL held is worth exactly the
-          company&apos;s net debt: below it, selling all the SOL would not repay what the company owes.{" "}
-          <strong className="text-foreground">SOL vs cost</strong> compares SOL with the average purchase price.
-        </p>
+      <section className="flex flex-wrap items-end justify-between gap-x-8 gap-y-3">
+        <div className="max-w-3xl space-y-2">
+          <h1 className="text-[26px] font-semibold leading-tight tracking-tight">How exposed are SOL treasury companies to SOL?</h1>
+          <p className="text-sm leading-relaxed text-muted">
+            Public companies that hold SOL as a treasury asset, measured every US close: what the market pays for their SOL (
+            <strong className="font-medium text-foreground">mNAV</strong>), the SOL price at which that SOL no longer covers their net debt (
+            <strong className="font-medium text-foreground">cover price</strong>), and how their shares move when SOL does.
+            {r2.length > 1 && (
+              <>
+                {" "}
+                Over the last 60 sessions SOL explained{" "}
+                <strong className="font-medium text-foreground">
+                  {Math.round(Math.min(...r2) * 100)}–{Math.round(Math.max(...r2) * 100)}%
+                </strong>{" "}
+                of the daily moves of the {core.length} core stocks.
+              </>
+            )}
+          </p>
+        </div>
         <LivePrice />
       </section>
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="SOL held by public companies" value={sol(totalHeld)} hint={`${holding.length} companies · ${usdCompact(totalValue)}`} />
-        <Stat label="SOL at the US close" value={usd(solClose)} hint={session ? `session ${session}` : undefined} />
-        <Stat label="Companies modeled" value={companies.length} hint="core 4 · case study · small · CAD filer" />
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Stat
-          label="Data build"
-          value={build ? build.as_of_session : "–"}
-          hint={build ? `published ${build.finished_at.slice(0, 16)} UTC · ${warnings.length} warnings` : "not published"}
+          tone={below.length ? "critical" : "good"}
+          label="Below the cover price"
+          chip={below.length ? <Chip tone="critical">solvency</Chip> : <Chip tone="good">none</Chip>}
+          value={
+            <>
+              {below.length} <span className="text-base font-medium text-muted">of {core.length} core</span>
+            </>
+          }
+          hint={
+            below.length
+              ? below
+                  .map(
+                    (c) =>
+                      `${c.ticker}: its SOL is worth ${pct(shortfall(c.cover_margin as number), 0, false)} less than its net debt (cover price ${usd(c.cover_px, 0)})${reach(c.ticker) != null ? `; SOL has risen that far within 12 weeks ${chance(reach(c.ticker))} of the time` : ""}`,
+                  )
+                  .join(". ") + "."
+              : "Every core company's SOL is worth more than its net debt."
+          }
+        />
+        <Stat
+          tone={nearest && (nearest.cover_margin as number) < 0.3 ? "warning" : "neutral"}
+          label="Next closest to cover"
+          chip={nearest && (nearest.cover_margin as number) < 0.3 ? <Chip tone="warning">watch</Chip> : undefined}
+          value={
+            nearest ? (
+              <>
+                {nearest.ticker} <span className="text-base font-medium text-muted">SOL {pct(-(nearest.cover_margin as number))}</span>
+              </>
+            ) : (
+              "–"
+            )
+          }
+          hint={
+            nearest
+              ? `SOL at ${usd(nearest.cover_px, 0)} would leave ${nearest.ticker}'s SOL equal to its net debt.${reach(nearest.ticker) != null ? ` SOL has fallen that far within 12 weeks ${chance(reach(nearest.ticker))} of the time.` : ""}`
+              : "No other core company has net debt."
+          }
+        />
+        <Stat
+          tone="accent"
+          label="Valued above their SOL"
+          value={
+            <>
+              {premium.length} <span className="text-base font-medium text-muted">of {core.length} core</span>
+            </>
+          }
+          hint={
+            <>
+              {premium.length ? `${list(premium.map((c) => `${c.ticker} ${ratio(c.mnav)}`))}: market cap plus net debt exceeds the SOL held. ` : ""}
+              {discount.length ? `${list(discount.map((c) => c.ticker))} trade below their SOL.` : ""}
+            </>
+          }
+        />
+        <Stat
+          label="SOL at the US close"
+          value={usd(solClose)}
+          hint={
+            <>
+              {dateText(session)} session · every figure below uses this close.{" "}
+              <Link href="/methodology#data-quality" className="underline">
+                {warnings.length} data warning{warnings.length === 1 ? "" : "s"}
+              </Link>
+            </>
+          }
         />
       </div>
 
       <Card
-        title="Risk table"
+        title="Risk board"
         subtitle={
           adopted ? (
-            `As of the ${session} US close. Risk score ${adopted} passed the drawdown validation on the Methodology page; it is a heuristic, not a probability.`
+            `As of the ${dateText(session)} US close. Risk score ${adopted} passed the drawdown validation on the Methodology page; it is a heuristic, not a probability.`
           ) : (
             <>
-              As of the {session} US close. No composite risk score is shown: none of the {scores.length} scores tested anticipated
-              drawdowns, while the mNAV premium did (Spearman with the next 20-session max drawdown{" "}
-              {rhoText(mnavCheck?.rho, mnavCheck?.ci_lo, mnavCheck?.ci_hi)}). Columns are ordered by that evidence.{" "}
+              Ordered by distance to the cover price. {lead ? (
+                <>
+                  In testing, <strong className="font-medium text-foreground">mNAV on {lead.short}</strong> anticipated drawdowns: when it was
+                  high for a company, the next 20 sessions saw deeper falls (Spearman {rhoText(lead.r20?.rho, lead.r20?.ci_lo, lead.r20?.ci_hi)},{" "}
+                  {lead.agree20[0]} of {lead.agree20[1]} companies{lead.passes60 ? ", also over 60 sessions" : ""}).{" "}
+                  {other ? `mNAV on ${other.short} passed at 20 sessions${other.passes60 ? " and 60" : " only"} (${other.agree20[0]} of ${other.agree20[1]}). ` : ""}
+                </>
+              ) : (
+                "No valuation measure passed the drawdown test on this build. "
+              )}
+              None of the {scores.length} composite scores did, so none is shown.{" "}
               <Link href="/methodology#validation" className="underline">
-                Validation
+                How it was tested
               </Link>
             </>
           )
         }
+        action={<span className="text-muted">as of the {dateText(session)} close</span>}
       >
-        <div className="-mx-4 overflow-x-auto sm:mx-0">
-          <table className="w-full min-w-[64rem] text-sm">
-            <thead>
-              <tr className="border-b border-border text-left text-xs text-muted">
-                <th className="py-2 pl-4 pr-2 font-medium sm:pl-0">Company</th>
-                {adopted && <th className="px-2 font-medium text-right">Risk</th>}
-                <th className="px-2 font-medium text-right" title="Validated: higher mNAV preceded larger drawdowns">
-                  mNAV (EV) ✓
-                </th>
-                <th className="px-2 font-medium text-right">mNAV (mkt cap)</th>
-                <th className="px-2 font-medium text-right" title="SOL price at which the SOL held equals debt + preferred − cash">
-                  Cover price
-                </th>
-                <th className="px-2 font-medium text-right" title="(debt + preferred − cash) ÷ SOL value">
-                  Net debt / SOL
-                </th>
-                <th className="px-2 font-medium text-right">SOL held</th>
-                <th className="px-2 font-medium text-right">Avg cost</th>
-                <th className="px-2 font-medium text-right">SOL vs cost</th>
-                <th className="px-2 font-medium text-right" title="60-session beta to SOL ± 95% interval">
-                  β60
-                </th>
-                <th className="px-2 font-medium text-right">SOL/share 3m</th>
-                <th className="px-2 pr-4 font-medium sm:pr-0">mNAV 6m</th>
-              </tr>
-            </thead>
-            <tbody>
-              {companies.map((c) => {
-                const cp = c.holdings === 0 ? { text: "sold all", tone: "none" as const, hint: "no SOL left" } : costPosition(c.cost_cushion, c.unrealized_pct);
-                return (
-                  <tr key={c.ticker} className="border-b border-border/60 whitespace-nowrap last:border-0">
-                    <td className="py-2.5 pl-4 pr-2 sm:pl-0">
-                      <Link href={`/company/${c.ticker}`} className="font-semibold hover:underline">
-                        {c.ticker}
-                      </Link>{" "}
-                      <CohortTag cohort={c.cohort} />
-                      <div className="max-w-[14rem] truncate text-xs text-muted">{c.name}</div>
-                    </td>
-                    {adopted && (
-                      <td className="px-2 text-right">
-                        <RiskBadge score={c.risk_score} />
-                      </td>
-                    )}
-                    <td className={`px-2 text-right font-medium ${c.mnav != null && c.mnav > 1.5 ? "text-high" : ""}`}>{ratio(c.mnav)}</td>
-                    <td className="px-2 text-right text-muted">{ratio(c.mnav_mcap)}</td>
-                    <td className={`px-2 text-right ${stale(c.bs_as_of) ? "opacity-50" : ""}`} title={c.bs_as_of ? `balance sheet as of ${c.bs_as_of}` : "no usable balance sheet"}>
-                      <Cover c={c} />
-                    </td>
-                    <td className={`px-2 text-right ${c.ltv != null && c.ltv > 1 ? "font-medium text-high" : ""}`}>
-                      {c.ltv == null ? "–" : c.ltv <= 0 ? <span className="text-muted">≤ 0</span> : ratio(c.ltv)}
-                    </td>
-                    <td
-                      className={`px-2 text-right ${stale(c.holdings_as_of) ? "opacity-50" : ""}`}
-                      title={`as of ${c.holdings_as_of} (${c.holdings_source === "xbrl" ? "SEC filing" : "CoinGecko"})`}
-                    >
-                      {sol(c.holdings)}
-                      {c.holdings_source === "xbrl" && <span className="ml-1 text-[10px] text-muted">10-Q</span>}
-                    </td>
-                    <td
-                      className={`px-2 text-right ${stale(c.cost_as_of) ? "opacity-50" : ""}`}
-                      title={`${COST_SOURCE[c.cost_source ?? ""] ?? "no cost basis"}${c.cost_as_of ? `, as of ${c.cost_as_of}` : ""}`}
-                    >
-                      {usd(c.avg_cost, 0)}
-                    </td>
-                    <td className={`px-2 text-right ${cp.tone === "bad" ? "text-high" : cp.tone === "good" ? "text-low" : "text-muted"}`} title={cp.hint ?? "cost basis not reliable"}>
-                      {cp.text}
-                    </td>
-                    <td className="px-2 text-right">
-                      {num(c.beta_60, 2)}
-                      {c.beta_60_se != null && <span className="text-xs text-muted"> ±{num(1.96 * c.beta_60_se, 2)}</span>}
-                    </td>
-                    <td className={`px-2 text-right ${c.sps_change_63 != null && c.sps_change_63 < 0 ? "text-high" : ""}`}>
-                      {c.sps_change_63 == null ? "–" : pct(Math.exp(c.sps_change_63) - 1)}
-                    </td>
-                    <td className="px-2 pr-4 sm:pr-0">
-                      <Sparkline points={sparklines[c.ticker] ?? []} />
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+        <RiskBoard companies={companies} sparklines={sparklines} session={session} adopted={adopted} staleDays={STALE_DAYS} evidence={evidence} cover={cover} drawdowns={drawdowns} />
+        <div className="mt-4 grid gap-x-8 gap-y-2 border-t border-border pt-3 text-xs leading-relaxed text-muted md:grid-cols-2">
+          <p>
+            <strong className="font-medium text-foreground">mNAV.</strong>{" "}
+            <svg width={10} height={10} className="mb-px inline" aria-hidden>
+              <circle cx={5} cy={5} r={4} fill="var(--accent)" />
+            </svg>{" "}
+            market cap ÷ value of the SOL held: what the stock market pays for the equity.{" "}
+            <svg width={10} height={10} className="mb-px inline" aria-hidden>
+              <rect x={1.5} y={1.5} width={7} height={7} transform="rotate(45 5 5)" fill="var(--foreground)" />
+            </svg>{" "}
+            adds net debt (enterprise value): right of 1× the company is valued above its SOL. The line between them is net debt ÷ SOL value.
+            {bandsNow.length > 0 && topBand && (
+              <>
+                {" "}
+                At today&apos;s market-cap levels ({list(bandsNow.map(bandLabel))}) the median 20-session maximum drawdown that followed was{" "}
+                {list(bandsNow.map((b) => pct(b.maxdd_20.p50)))}; at {bandLabel(topBand)} it was {pct(topBand.maxdd_20.p50)}.
+              </>
+            )}
+          </p>
+          <p>
+            <strong className="font-medium text-foreground">Cover price.</strong>{" "}
+            <svg width={10} height={10} className="mb-px inline" aria-hidden>
+              <circle cx={5} cy={5} r={4} fill="var(--foreground)" />
+            </svg>{" "}
+            the SOL price at which the SOL held equals net debt (debt + preferred − cash); the violet line is SOL. Green is the room left, red
+            the shortfall; an open circle counts unlocked SOL only. No company in the sample has defaulted, so this is a structural measure, not
+            a tested signal.
+          </p>
+          <p className="md:col-span-2">
+            <strong className="font-medium text-foreground">Reached within 12 weeks.</strong> How often SOL has moved as far as the distance to
+            the cover price within 84 days, at today&apos;s 30-day volatility, over every such window since 2020 (down to it, or back above it for
+            a company already below). A historical frequency, checked out of sample on the{" "}
+            <Link href="/methodology#cover-risk" className="underline">
+              Methodology
+            </Link>{" "}
+            page; not a forecast of SOL. ✓ = anticipated drawdowns in the validation. Faded cells use an input more than {STALE_DAYS} days old (hover for the date). SOL vs
+            cost is n/a when fewer than half of the SOL bought has a disclosed price and no filing reports the cost.
+          </p>
         </div>
-        <p className="mt-3 text-xs text-muted">
-          ✓ = validated against later drawdowns. Faded cells use an input more than {STALE_DAYS} days old (hover for the date). SOL vs
-          cost is n/a when fewer than half of the SOL bought has a disclosed price and no filing reports the cost. Holdings marked
-          10-Q come from the latest SEC filing because CoinGecko&apos;s balance is older. The cover price has not been validated:
-          the sample has no defaults, so it is shown as a structural measure.
-        </p>
       </Card>
+
+      {stress && stress.cells.length > 0 && (
+        <Card
+          title="If SOL moves over the next 20 sessions"
+          subtitle={
+            <>
+              Median share-price change for each SOL path from the {dateText(stress.origin)} close, with the mNAV it implies.{" "}
+              {stress.model_ver.includes("+beta") ? "Chronos-2 averaged with a β line." : "Chronos-2."} ▲ marks paths that end below the
+              company&apos;s cover price. These are conditional on the SOL path, not a forecast of SOL.
+            </>
+          }
+          action={
+            <Link href="/stress" className="underline">
+              Full stress test →
+            </Link>
+          }
+        >
+          <StressMatrix data={stress} compact />
+        </Card>
+      )}
 
       <Card
         title="All public SOL holders"
-        subtitle={`CoinGecko public treasury list${holdersFetchedAt ? `, fetched ${holdersFetchedAt.slice(0, 16)} UTC` : ""}. Bold rows are modeled above.`}
+        subtitle={`${holding.length} companies hold ${sol(totalHeld)} (${usdCompact(totalValue)}). CoinGecko public treasury list${holdersFetchedAt ? `, fetched ${holdersFetchedAt.slice(0, 16)} UTC` : ""}. Linked companies are modeled above.`}
       >
-        <div className="-mx-4 overflow-x-auto sm:mx-0">
-          <table className="w-full min-w-[36rem] text-sm">
-            <thead>
-              <tr className="border-b border-border text-left text-xs text-muted">
-                <th className="py-2 pl-4 pr-2 font-medium sm:pl-0">Company</th>
-                <th className="px-2 font-medium">Listing</th>
-                <th className="px-2 font-medium text-right">SOL held</th>
-                <th className="px-2 font-medium text-right">Value</th>
-                <th className="px-2 pr-4 font-medium text-right sm:pr-0">Share of total</th>
-              </tr>
-            </thead>
-            <tbody>
-              {holding.map((h) => (
-                <tr key={h.cg_symbol} className={`border-b border-border/60 last:border-0 ${modeled.has(h.cg_symbol) ? "font-medium" : "text-muted"}`}>
-                  <td className="py-2 pl-4 pr-2 sm:pl-0">{h.name}</td>
-                  <td className="px-2">{h.cg_symbol}</td>
-                  <td className="px-2 text-right">{num(h.total_holdings)}</td>
-                  <td className="px-2 text-right">{usdCompact(h.total_current_value_usd)}</td>
-                  <td className="px-2 pr-4 text-right sm:pr-0">{pct(h.total_holdings / totalHeld, 1, false)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <ol className="space-y-1.5 text-sm">
+          {holding.slice(0, HOLDERS_SHOWN).map((h) => {
+            const ticker = modeled.get(h.cg_symbol);
+            const share = h.total_holdings / totalHeld;
+            return (
+              <li key={h.cg_symbol} className="grid grid-cols-[minmax(0,13rem)_1fr_5.5rem_4.5rem_3rem] items-center gap-x-3">
+                <span className="truncate">
+                  {ticker ? (
+                    <Link href={`/company/${ticker}`} className="font-medium hover:underline">
+                      {h.name}
+                    </Link>
+                  ) : (
+                    <span className="text-muted">{h.name}</span>
+                  )}
+                </span>
+                <span className="h-2 rounded-full bg-surface-2">
+                  <span className={`block h-2 rounded-full ${ticker ? "bg-accent" : "bg-mark-muted"}`} style={{ width: `${Math.max(0.5, (share / (holding[0].total_holdings / totalHeld)) * 100)}%` }} />
+                </span>
+                <span className="text-right tabular-nums">{num(h.total_holdings)}</span>
+                <span className="text-right tabular-nums text-muted">{usdCompact(h.total_current_value_usd)}</span>
+                <span className="text-right tabular-nums text-muted">{pct(share, 1, false)}</span>
+              </li>
+            );
+          })}
+        </ol>
+        {holding.length > HOLDERS_SHOWN && (
+          <p className="mt-3 text-xs text-muted">
+            {holding.length - HOLDERS_SHOWN} smaller holders together hold{" "}
+            {sol(holding.slice(HOLDERS_SHOWN).reduce((s, h) => s + h.total_holdings, 0))} (
+            {pct(holding.slice(HOLDERS_SHOWN).reduce((s, h) => s + h.total_holdings, 0) / totalHeld, 1, false)}).
+          </p>
+        )}
       </Card>
     </div>
   );
