@@ -3,22 +3,24 @@
 A dashboard that tracks the risk of public companies holding SOL (digital asset treasury companies, "DATs").
 For each company it builds daily time series of:
 
-- **mNAV**: enterprise value (market cap + debt + preferred − cash) relative to the value of its SOL holdings, next to the market-cap version.
-- **Cover price**: the SOL price at which the SOL held is worth exactly the company's net debt, with and without locked SOL. Below it, selling every SOL would not repay what the company owes (UPXI today).
+- **mNAV**: what the market pays for the SOL a company holds, on market cap (the equity alone) and on enterprise value (market cap + debt + preferred − cash). The second is the first plus net debt ÷ SOL value.
+- **Cover price**: the SOL price at which the SOL held is worth exactly the company's net debt, with and without locked SOL. Below it, selling every SOL would not repay what the company owes (UPXI today), and how often SOL has covered the distance to it within 4 and 12 weeks at today's volatility.
 - **SOL vs cost**: how far SOL is above or below the average purchase price, from disclosed purchases or the cost basis in 10-Q/10-K filings.
 - **Sensitivity**: rolling β of the stock against SOL at the US close, with its 95% interval, next to the β the balance sheet implies (EV ÷ market cap).
-- **Dilution vs. accumulation**: SOL per share over time.
+- **Dilution vs. accumulation**: SOL per share over time, restated across splits.
 
-It also shows how each company's share price and mNAV may move under SOL price scenarios (Chronos-2, conditioned on ten SOL paths), whether the DFDVx price on Solana anticipates DFDV's Monday open, and publishes the tests that say how far to trust each of these.
+It also shows how each company's share price and mNAV may move under SOL price scenarios (Chronos-2 averaged with a β line, conditioned on ten SOL paths), whether the DFDVx price on Solana anticipates DFDV's Monday open, and publishes the tests that say how far to trust each of these.
 
-> **Live: https://sol-treasury-risk-tracker.vercel.app** · Status (2026-12-07): running in production. GitHub Actions ingests on a schedule into Neon PostgreSQL (hourly DEX candles, crypto twice a day, the full close-of-day build with forecasts on weekdays, SEC filings, backtest and a backup on Sundays), and the dashboard on Vercel reads it with a read-only role. Setup is in [`deploy/README.md`](deploy/README.md).
+> **Live: https://sol-treasury-risk-tracker.vercel.app** · Status (2026-12-07): running in production. GitHub Actions ingests on a schedule into Neon PostgreSQL (hourly DEX candles, crypto twice a day, the full close-of-day build with SEC filings and forecasts on weekdays, the backtest and a backup on Sundays), and the dashboard on Vercel reads it with a read-only role. Setup is in [`deploy/README.md`](deploy/README.md).
 > The implementation plan (in Korean) is at [`docs/implementation-plan.md`](docs/implementation-plan.md); measured API formats are in [`docs/coingecko-api-catalog.md`](docs/coingecko-api-catalog.md).
 
-| Overview | Company: cover price and filings |
+| Overview: risk board | Company: mNAV, cover price, holdings |
 |---|---|
-| ![Overview risk table](docs/screenshots/overview.png) | ![UPXI company page with its SOL cover price](docs/screenshots/company.png) |
-| **Stress test** | **Onchain (Solana)** |
-| ![Stress test matrix](docs/screenshots/stress.png) | ![Onchain page](docs/screenshots/onchain.png) |
+| ![Overview with the risk board: mNAV and the SOL cover price of each company on shared axes](docs/screenshots/overview.png) | ![UPXI company page: mNAV, SOL against its cover price and average cost](docs/screenshots/company.png) |
+| **Share price under SOL scenarios** | **Stress test** |
+| ![DFDV scenario ladder and forecast fan](docs/screenshots/scenarios.png) | ![Stress test matrix with the model's elasticity to SOL](docs/screenshots/stress.png) |
+| **Methodology: what anticipated drawdowns** | **Onchain (Solana)** |
+| ![Validation forest plot of every risk measure](docs/screenshots/methodology.png) | ![Onchain page: DFDVx against DFDV, treasury LSTs, network activity](docs/screenshots/onchain.png) |
 
 ## Hackathon
 
@@ -29,12 +31,12 @@ It also shows how each company's share price and mNAV may move under SOL price s
 | Layer | Choice |
 |---|---|
 | Sources | CoinGecko API (public treasury holdings and transactions, SOL and BTC market data, Solana onchain pools), Solana RPC (LST stake pools), SEC EDGAR XBRL (balance sheets, crypto-asset cost and SOL counts) and filings, Yahoo Finance equity prices and share counts, DefiLlama (Solana network activity) |
-| Batch pipeline | Python (`datrisk` CLI) on a GitHub Actions schedule ([`pipeline.yml`](.github/workflows/pipeline.yml)): ingest → ETL → SQL metrics and risk → LightGBM → Chronos-2 → publish |
+| Batch pipeline | Python (`datrisk` CLI) on a GitHub Actions schedule ([`pipeline.yml`](.github/workflows/pipeline.yml)): ingest → ETL → SQL metrics, validation and a quality gate → LightGBM → Chronos-2 → publish |
 | Intraday prices | Scheduled jobs store 5-minute SOL prices (last 24 hours, twice a day) and 1-minute OHLCV for the SOL/USDC and DFDVx/SOL pools (hourly). An optional local collector samples the SOL spot price every minute |
 | Storage | One PostgreSQL database: raw API payloads as JSONB (`raw`), run logs (`ops`), normalized data (`core`), metrics (`mart`), forecasts and scores (`ml`) |
-| Dashboard | Next.js 16 ([`web/`](web/)). Server components read PostgreSQL with a read-only role and cache for 5 minutes; live prices come through a server-side CoinGecko proxy |
+| Dashboard | Next.js 16 ([`web/`](web/)). Server components read PostgreSQL with a read-only role and cache for 5 minutes; charts are server-data SVG in the page's own colors; live prices come through a server-side CoinGecko proxy |
 
-Point-in-time correctness: every input carries the time the market could know it (the session after an announcement or filing), and metrics for a session use only inputs available by that session's close.
+Point-in-time correctness: every input carries the time the market could know it (the session after an announcement or filing; a quarter-end balance at the filing that reports it; a balance sheet as first filed), and metrics for a session use only inputs available by that session's close.
 
 ## How CoinGecko API is used
 
@@ -58,24 +60,63 @@ CoinGecko is the main data source. Every response is stored as JSONB in `raw.res
 - **Minute-level SOL.** The Orca SOL/USDC pool's 1-minute candles stand in for an always-on price collector.
 - **Network activity as a forecast input.** Daily Solana DEX volume, chain fees, stablecoin supply and TVL (DefiLlama, no key) were tested in 16 forms (levels, 7-vs-30-day momentum, 30- and 90-day changes, year over year) with `datrisk experiment`. In the LightGBM SOL model, DEX momentum and the 30-day changes of stablecoin supply and TVL in SOL cut the loss by 10% against market features alone (in all six windows), while fee momentum and every year-over-year form made it worse; that is still not enough to beat the random walk. In the share-price forecasts no form helped by more than the noise, not even the activity that actually happened. The Onchain and Methodology pages show the tests.
 
-## Does the risk score work?
+## What anticipates drawdowns?
 
-Every build tests each risk measure against what happened next: the Spearman correlation with the stock's maximum drawdown over the next 20 and 60 sessions, pooled over the four core companies, with a moving-block bootstrap interval ([`pipeline/datrisk/analysis.py`](pipeline/datrisk/analysis.py)). A composite score is shown only if it passes a rule fixed before testing (negative correlation, interval below zero, same sign at three of four companies). On data to 2026-12-04:
+Every build tests each risk measure against what happened next: the Spearman correlation with the stock's maximum drawdown over the next 20 and 60 sessions, pooled over the four core companies, with a moving-block bootstrap interval ([`pipeline/datrisk/analysis.py`](pipeline/datrisk/analysis.py)). A composite score is shown only if it passes a rule fixed before testing (negative correlation, interval below zero, same sign at three of four companies). On data to 2026-12-04, after the corrections listed below:
 
-| Measure | ρ with next 20-session max drawdown (95% interval) | Companies with ρ < 0 | Passes |
-|---|---|---|---|
-| Risk score v1 (cost cushion, β, mNAV gap, dilution, forecast) | +0.25 [+0.15, +0.40] | 2 / 4 | no |
-| Risk score v2a (solvency, premium, dilution, shrunk β) | −0.04 [−0.27, +0.15] | 1 / 4 | no |
-| Risk score v2b (v2a + cost cushion when indebted) | −0.01 [−0.23, +0.20] | 1 / 4 | no |
-| **mNAV (EV) alone** | **−0.39 [−0.54, −0.22]** | **4 / 4** | **yes** |
+| Measure | ρ with next 20-session max drawdown (95% interval) | Companies with ρ < 0 | 20 sessions | 60 sessions |
+|---|---|---|---|---|
+| Risk score v1 (cost cushion, β, mNAV gap, dilution, forecast) | +0.26 [+0.16, +0.41] | 2 / 4 | no | no |
+| Risk score v2a (solvency, premium, dilution, shrunk β) | +0.02 [−0.19, +0.21] | 0 / 4 | no | no |
+| Risk score v2b (v2a + cost cushion when indebted) | +0.07 [−0.13, +0.26] | 0 / 4 | no | no |
+| mNAV (EV) alone | −0.28 [−0.43, −0.13] | 3 / 4 | yes | no (2 / 4) |
+| **mNAV (market cap) alone** | **−0.36 [−0.59, −0.17]** | **4 / 4** | **yes** | **yes (−0.43, 4 / 4)** |
 
-So the dashboard shows no composite score: it leads with mNAV and shows the cover price as a structural measure (the sample has no default to validate it against). The same step finds that a constant β of 1 predicts next quarter's β better than the measured β (mean absolute error 0.23 vs 0.35), and that DFDVx's weekend move anticipates the Monday gap (correlation 0.48 over 31 closures) only because it tracks SOL: out of sample it adds nothing beyond β × SOL's weekend move. The plan and full results are in [`docs/analysis-plan.md`](docs/analysis-plan.md).
+So the dashboard shows no composite score. It orders companies by distance to the cover price (a structural measure: the sample has no default to validate it against) and shows both mNAVs, marked with what the test said. Which mNAV leads is read from this table at render time, not written into the pages.
+
+Three further results turn those signs into sizes, each computed in the build and shown on the Methodology page:
+
+- **mNAV is a dose-response, above about 0.75×.** The median next-20-session maximum drawdown was −22% when market-cap mNAV was under 0.5×, −23% at 0.5–0.75×, −32% at 0.75–1×, −36% at 1–1.5×, −44% at 1.5–3× and −54% at 3× or more. All four companies are in the two lowest bands today.
+- **mNAV (EV) = mNAV (market cap) + net debt ÷ SOL value.** The leverage term moves the wrong way in this sample (debt weighs more after SOL has already fallen), which is why the EV version is the weaker predictor although it is the right measure of what the whole company is valued at.
+- **How much of each stock is SOL.** Over the last 60 sessions SOL explained 79% of FWDI's daily variance, 63% of HSDT's, 58% of DFDV's and 53% of UPXI's (R²), and 12% of SKYA's, which sold its SOL in October.
+- **How likely SOL is to reach a cover price.** The distance is expressed in SOL's own volatility units, d = |ln(SOL ÷ cover)| ÷ (σ₃₀ √h), and the probability is the share of all h-day windows since 2020 in which SOL moved at least d. On 2026-12-04: DFDV's cover price ($49, SOL −21%) was reached within 12 weeks in 37% of such windows; SOL rose the 47% that UPXI needs to be back above its own in 31%. A Gaussian random walk (2Φ(−d)) is too low far from the barrier by several times; out of sample (weekly since 2022, barriers 10–50% below) the empirical frequency has a Brier score of 0.132 at 4 weeks against 0.162 for the base rate.
+
+A constant β of 1 predicts next quarter's β better than the measured β (mean absolute error 0.23 vs 0.35), and DFDVx's weekend move anticipates the Monday gap (correlation 0.48 over 31 closures) only because it tracks SOL: out of sample it adds nothing beyond β × SOL's weekend move. The plan and full results are in [`docs/analysis-plan.md`](docs/analysis-plan.md).
 
 ## Forecasts and how far to trust them
 
 LightGBM quantile models of SOL, with and without Solana network activity, are cross-validated against a random walk per quantile and used only where they win (on 2026-12-04 the random walk won all three quantiles, and the dashboard says so). Each core company's share price is then forecast under ten SOL paths: Chronos-2's quantiles averaged with a β line (last price + shrunk β × the SOL path, with a band from the residual volatility).
 
-The average came out of `datrisk experiment` ([`pipeline/datrisk/experiments.py`](pipeline/datrisk/experiments.py)), which scores 29 Chronos-2 setups on 26 origins with the SOL path known: dropping each covariate, adding network activity in several forms, and switching the target from the log price to the daily return or to the excess return over β × SOL. At 20 sessions none beat the plain β line, which beat Chronos-2 alone by 14% (block-bootstrap interval below zero). The line wins for DFDV and UPXI and Chronos-2 for FWDI and HSDT; their average is within noise of the line at 20 sessions, best at 10, and close to the best for every company, so the dashboard publishes the average. Knowing the actual SOL path cuts the 20-session error by about half against a random walk, while forecasting without it does not beat the random walk. The dashboard therefore presents scenario-conditional forecasts and publishes the full backtest and every experiment on the Methodology page.
+The average came out of `datrisk experiment` ([`pipeline/datrisk/experiments.py`](pipeline/datrisk/experiments.py)), which scores 29 Chronos-2 setups on 26 origins with the SOL path known: dropping each covariate, adding network activity in several forms, and switching the target from the log price to the daily return or to the excess return over β × SOL. At 20 sessions none beat the plain β line, which beat Chronos-2 alone by 14% (block-bootstrap interval below zero); their average is within noise of the line at 20 sessions and best at 10, so the dashboard publishes the average.
+
+The weekly backtest ([`pipeline/datrisk/backtest.py`](pipeline/datrisk/backtest.py)) scores eleven variants on 26 origins:
+
+| 20 sessions, pinball loss on the log price | Loss | 80% range held |
+|---|---|---|
+| Random walk | 0.0627 | 76% |
+| Chronos-2 without SOL (best of three) | 0.0655 | 79% |
+| Chronos-2 given the SOL path that happened | 0.0360 | 83% |
+| Average with the β line, same path | 0.0318 | 86% |
+| **The published stress grid, read at the SOL move that happened** | **0.0313** | **88%** |
+
+The last row is the display itself: seven straight SOL paths, read between the two nearest at the move that occurred. Each column of the stress table also carries how often SOL has ended four weeks that far from its start at today's volatility (3% of windows for −40%, 10% for +40%), so the grid is not read as seven equally likely outcomes. It is as accurate as giving the model SOL's actual day-by-day path, so the scenario grid loses nothing by drawing straight lines, and it halves the random walk's error. Without knowing SOL nothing beats the random walk, which is why the dashboard shows forecasts per scenario and never a price target. The backtest also stores where outcomes fell among the forecast quantiles (the 80% range is slightly wide; outcomes above the 75th percentile are rarer than forecast), and every published forecast is scored the same way once its target session closes (`ml.conditional_scores`).
+
+## Data corrections found by QA (2026-12-08)
+
+A review of the pipeline against the stored raw responses found errors in history, not in the latest figures. Each is fixed in the parser or SQL, covered by a test, and guarded by a check in the build's quality gate:
+
+| Found | Effect | Fix |
+|---|---|---|
+| UPXI filed its convertible notes as `ConvertibleLongTermNotesPayable` from 2025-11 to 2026-09; the config summed only the tag of the latest 10-Q | $143–181M of debt missing for a year: mNAV (EV) shown near 0.6 instead of 1.2–1.7, cover price $23 instead of $91–99 | Tag alternatives in `config/companies.yaml`; the gate warns about any debt-like XBRL fact the config does not count |
+| A balance sheet became available only when the last of its tags was first reported, which a later filing's comparative can delay | UPXI's 2026-06-30 10-K, DFDV's 2025-12-31 10-K and others were ignored for 2–10 months | Each balance sheet and crypto quarter is read from the filing that first reported it |
+| Quarter-end "transactions" that are really the balance a 10-Q/10-K reports were dated by a fixed lag or an unrelated 8-K | Holdings changed 4–11 weeks before the market could know (UPXI, HSDT, SKYA, FWDI at 2025-12-31) | Dated at the filing whose XBRL count matches the balance, or the filing the source URL names |
+| SOL per share and dilution over 63 sessions compared share counts across a split | DFDV's 7-for-1 split read as 195% dilution for 63 sessions | Both sides restated on the same share basis |
+| A hand-entered balance-sheet item applied only to the balance sheet of its own date | FWDI's $105M related-party loan would have dropped out of EV when the next 10-K arrived | Carried forward until replaced; the gate warns when one is older than the balance sheet |
+| Yahoo's share history has one-day errors (UPXI 37.9M → 95.5M → 45.2M in June 2025) | Market cap and mNAV 2.5 times too high for a session | A Yahoo count that jumps more than 1.5× is held for up to three days and dropped if the next observation contradicts it |
+| A purchase with no dated source and no matching 8-K waited ten weekdays although CoinGecko already listed it | New holdings up to two weeks late | Counted from the first fetch that returned it, if that is sooner |
+| The table ended at the latest session with any equity price | One early bar could publish a session the other companies lacked | Ends at the latest closed session with a close for every core company; the gate checks it is the latest closed session |
+
+The corrections changed which measure the validation supports (mNAV on market cap rather than on EV), which is why the pages now read that from the validation table.
 
 ## Setup
 
@@ -90,7 +131,7 @@ uv run datrisk ingest --backfill  # full history from all sources (about 100 req
 uv run datrisk build              # as-of rules, SQL metrics and risk scores, quality gate, publish
 uv run datrisk forecast           # SOL quantile paths, then Chronos-2 scenarios (downloads the model once)
 uv run datrisk build              # risk scores pick up the forecast
-uv run datrisk backtest           # optional: 26 weekly origins, ten variants
+uv run datrisk backtest           # optional: 26 weekly origins, eleven variants
 uv run datrisk experiment         # optional: covariate, transform and target ablations (about 30 minutes)
 uv run datrisk grant-readonly     # dashboard role from DATABASE_URL_READONLY
 cd web && npm install && npm run dev   # http://localhost:3000
