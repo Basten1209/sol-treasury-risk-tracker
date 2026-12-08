@@ -155,3 +155,35 @@ def test_build_context_beta_prefers_the_shrunk_estimate():
     assert math.isclose(state["AAA"]["resid_sd"], float(pd.Series(0.2 * r_sol).std()), rel_tol=1e-9)
     _, plain = forecast.build_context(dat.drop(columns="beta_shrunk"), dates[-1].date(), min_obs=60)
     assert plain["AAA"]["beta"] == 1.5
+
+
+def test_read_grid_interpolates_and_flags_moves_outside_the_scenarios():
+    import math
+
+    import numpy as np
+
+    from datrisk import forecast
+
+    moves = np.array([math.log(0.6), math.log(0.8), 0.0, math.log(1.2), math.log(1.4)])
+    # a stock that moves 1.5x SOL in logs, with a band of +-0.1 around the median
+    q = np.column_stack([1.5 * moves + z for z in (-0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3)])
+    got, outside = forecast.read_grid(math.log(0.9), moves, q)
+    assert not outside and np.allclose(
+        got, 1.5 * math.log(0.9) + np.array([-0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3])
+    )
+    # exactly on a scenario: that scenario; order of the scenarios does not matter
+    got, outside = forecast.read_grid(0.0, moves[::-1], q[::-1])
+    assert not outside and np.allclose(got, q[2])
+    # beyond the grid: the outer pair's line carries on, and the reading is flagged
+    got, outside = forecast.read_grid(math.log(0.5), moves, q)
+    assert outside and np.allclose(got[3], 1.5 * math.log(0.5))
+    assert (
+        np.allclose(forecast.stress_path(-0.2)[-1], math.log(0.8))
+        and len(forecast.stress_path(0.1)) == forecast.HORIZON
+    )
+
+
+def test_scenario_frequencies_cover_the_published_stress_moves():
+    from datrisk import analysis, forecast
+
+    assert set(analysis.SCENARIO_MOVES) == set(forecast.STRESS) - {0.0}

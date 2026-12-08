@@ -17,6 +17,15 @@ Variants, all on the split-adjusted log share price:
   9 beta_line     last price + shrunk beta x the SOL path that happened, normal residual band
  10 blend         the quantile average of 5 and 9: what production publishes
                   (forecast.combine), with the SOL path known
+ 11 grid          what the dashboard actually shows: the published model run on the seven
+                  straight stress paths, read at the SOL move that happened (forecast.read_grid).
+                  The gap to 10 is the cost of drawing SOL's path as a straight line and of
+                  reading between scenarios; live forecasts are scored the same way
+                  (forecast.score_conditional)
+
+Besides the loss and the 80% coverage, each variant's probability-integral-transform counts
+are stored (ml.model_runs.metrics): how often the outcome fell in each of the eight intervals
+the seven quantiles cut. Calibrated quantiles put 5, 5, 15, 25, 25, 15, 5 and 5% there.
 
 The gap between 4 and 5 is the cost of not knowing SOL, which is why the
 dashboard shows forecasts per SOL scenario rather than one number.
@@ -39,15 +48,20 @@ from datrisk.forecast import (
     HORIZON,
     ONCHAIN_COVARIATES,
     QUANTILES,
+    STRESS,
     _is_level,
     beta_line,
     build_context,
     chain_covariates,
+    combine,
     future_frame,
     load_chain,
     load_chronos,
     load_dat,
+    onchain_decision,
     predict_prices,
+    read_grid,
+    stress_path,
 )
 from datrisk.settings import alive
 
@@ -62,7 +76,9 @@ VARIANTS = (
     "oracle_onchain_known",
     "beta_line",
     "blend",
+    "grid",
 )
+PIT_EXPECTED = (0.05, 0.05, 0.15, 0.25, 0.25, 0.15, 0.05, 0.05)  # shares between the 7 quantiles
 EVAL_HORIZONS = (5, 10, 20)
 Z = {0.05: -1.6449, 0.1: -1.2816, 0.25: -0.6745, 0.5: 0.0, 0.75: 0.6745, 0.9: 1.2816, 0.95: 1.6449}
 
@@ -95,6 +111,8 @@ def backtest(conn: psycopg.Connection, n_origins: int = 26, step: int = 5) -> di
     origins = usable[::-1][::step][:n_origins][::-1]
     dat_all = load_dat(conn, sessions[-1])
     chain = load_chain(conn)
+    # what production would publish today: with network activity only if the last backtest favoured it
+    with_activity, _ = onchain_decision(conn)
     pipe, model_ver = load_chronos()
     records: list[dict[str, Any]] = []
     for origin in origins:
@@ -123,6 +141,13 @@ def backtest(conn: psycopg.Connection, n_origins: int = 26, step: int = 5) -> di
             oracle_frames.append(future_frame(ctx[ctx["item_id"] == t], state, origin, path))
         oracle_future = pd.concat(oracle_frames, ignore_index=True)
         preds["oracle"] = predict_prices(pipe, ctx, oracle_future)
+        # the published scenarios at this origin: Chronos-2 on each straight stress path, with the
+        # covariates production uses
+        published = full if with_activity and onchain else ctx
+        stress_preds = {
+            x: predict_prices(pipe, published, future_frame(published, state, origin, stress_path(x)))
+            for x in STRESS
+        }
         if onchain:
             preds["past_cov_onchain"] = predict_prices(
                 pipe, full.drop(columns=["log_sol", "log_cost_ratio"]), None
@@ -144,6 +169,12 @@ def backtest(conn: psycopg.Connection, n_origins: int = 26, step: int = 5) -> di
             r = hist.diff().dropna()
             sigma = r.tail(60).std()
             naive_mae = r.abs().mean()  # in-sample one-step naive error, for MASE
+            stress_q = {}  # stress level -> horizon x 7 log-price quantiles, as published
+            if np.isfinite(state[t]["resid_sd"]):
+                for x, pred in stress_preds.items():
+                    g = pred[pred["item_id"] == t].sort_values("timestamp")
+                    qcols = sorted((c for c in g.columns if _is_level(c)), key=float)
+                    stress_q[x] = combine(g[qcols].to_numpy(), state[t], stress_path(x))
             for h in EVAL_HORIZONS:
                 target_date = dates[h - 1]
                 y = px_actual[t].get(target_date)
@@ -157,15 +188,25 @@ def backtest(conn: psycopg.Connection, n_origins: int = 26, step: int = 5) -> di
                     qsets[v] = np.sort(g[qcols].to_numpy()[h - 1])
                 if np.isfinite(state[t]["resid_sd"]):
                     qsets["beta_line"] = beta_line(state[t], oracle_paths[t])[h - 1]
-                    qsets["blend"] = (
-                        CHRONOS_WEIGHT * qsets["oracle"] + (1 - CHRONOS_WEIGHT) * qsets["beta_line"]
+                    chronos = (
+                        qsets["oracle_onchain"]
+                        if with_activity and "oracle_onchain" in qsets
+                        else qsets["oracle"]
                     )
+                    qsets["blend"] = CHRONOS_WEIGHT * chronos + (1 - CHRONOS_WEIGHT) * qsets["beta_line"]
+                outside = None
+                if stress_q:
+                    moves = np.array([stress_path(x)[h - 1] for x in stress_q])
+                    grid_q = np.array([q[h - 1] for q in stress_q.values()])
+                    qsets["grid"], outside = read_grid(float(oracle_paths[t][h - 1]), moves, grid_q)
                 for v, qs in qsets.items():
                     records.append({
                         "variant": v, "ticker": t, "horizon": h, "origin": str(origin),
                         "wql": _pinball_mean(y, qs),
                         "ae_scaled": abs(y - qs[QUANTILES.index(0.5)]) / naive_mae if naive_mae > 0 else np.nan,
                         "covered_80": bool(qs[QUANTILES.index(0.1)] <= y <= qs[QUANTILES.index(0.9)]),
+                        "pit": int(np.searchsorted(np.sort(qs), y)),  # quantiles below the outcome, 0..7
+                        "outside_grid": outside if v == "grid" else None,
                     })  # fmt: skip
     df = pd.DataFrame(records)
     eval_id = uuid.uuid4()
@@ -196,13 +237,27 @@ def backtest(conn: psycopg.Connection, n_origins: int = 26, step: int = 5) -> di
                     int(r.n),
                 )
             )
+    metrics = {
+        "pit_expected": list(PIT_EXPECTED),
+        "pit": {
+            v: {
+                str(h): np.bincount(g["pit"], minlength=len(PIT_EXPECTED)).tolist()
+                for h, g in gv.groupby("horizon")
+            }
+            for v, gv in df.groupby("variant")
+        },
+        "grid_outside": {
+            str(h): float(g["outside_grid"].mean()) for h, g in df[df["variant"] == "grid"].groupby("horizon")
+        },
+    }
     with alive(conn) as db:
         db.execute(
-            """INSERT INTO ml.model_runs (model_run_id, origin, stage, model_ver, config)
-               VALUES (%s, %s, 'backtest', %s, %s)""",
+            """INSERT INTO ml.model_runs (model_run_id, origin, stage, model_ver, config, metrics)
+               VALUES (%s, %s, 'backtest', %s, %s, %s)""",
             (eval_id, origins[-1], model_ver,
              Jsonb({"origins": [str(o) for o in origins], "step_sessions": step,
-                                       "horizons": list(EVAL_HORIZONS), "variants": list(VARIANTS)})),
+                    "horizons": list(EVAL_HORIZONS), "variants": list(VARIANTS)}),
+             Jsonb(metrics)),
         )  # fmt: skip
         with db.cursor() as cur:
             cur.executemany(

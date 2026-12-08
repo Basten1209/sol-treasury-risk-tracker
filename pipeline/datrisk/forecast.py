@@ -372,12 +372,29 @@ def combine(chronos: np.ndarray, s: dict, path: np.ndarray) -> np.ndarray:
     return CHRONOS_WEIGHT * chronos + (1 - CHRONOS_WEIGHT) * beta_line(s, path)
 
 
+def stress_path(x: float, horizon: int = HORIZON) -> np.ndarray:
+    """ln(S_h / S_origin) along a straight line (in logs) that ends x above the origin."""
+    return np.arange(1, horizon + 1) / horizon * math.log(1 + x)
+
+
+def read_grid(move: float, moves: np.ndarray, quantiles: np.ndarray) -> tuple[np.ndarray, bool]:
+    """A scenario grid read at one SOL move: `quantiles` (scenarios x levels, log price) are given
+    at the log moves `moves`; the reading at `move` is linear between the two nearest scenarios,
+    and linear beyond the outermost pair when the move fell outside the grid (flagged True).
+    The response to SOL is close to a beta line in logs, so a straight line between scenarios
+    20 points apart loses little; the backtest's `grid` variant measures how much."""
+    order = np.argsort(moves)
+    m, q = np.asarray(moves, dtype=float)[order], np.asarray(quantiles, dtype=float)[order]
+    i = int(np.clip(np.searchsorted(m, move), 1, len(m) - 1))
+    w = (move - m[i - 1]) / (m[i] - m[i - 1])
+    return np.sort(q[i - 1] + w * (q[i] - q[i - 1])), bool(move < m[0] or move > m[-1])
+
+
 def scenarios(paths: pd.DataFrame) -> dict[str, np.ndarray]:
     """ln(S_h / S_origin) per scenario over the next HORIZON business days."""
     out = {f"lgbm_q{int(a * 100)}": paths[f"q{int(a * 100)}"].to_numpy() for a in SOL_ALPHAS}
-    h = np.arange(1, HORIZON + 1) / HORIZON
     for x in STRESS:
-        out[f"stress_{round(x * 100):+d}"] = h * math.log(1 + x)
+        out[f"stress_{round(x * 100):+d}"] = stress_path(x)
     return out
 
 
@@ -579,6 +596,80 @@ def score_forecasts(conn: psycopg.Connection) -> int:
     return cur.rowcount
 
 
+SCORE_HORIZONS = (5, 10, 20)
+Z7_LIST = [float(z) for z in Z7]
+
+
+def score_conditional(conn: psycopg.Connection) -> int:
+    """Score every published stress grid whose target session has closed, read at the SOL move
+    that happened (read_grid): pinball loss on the log price, whether the 80% range held, and the
+    same loss for a random walk from the origin (last price, 60-session volatility).
+
+    Only the forecast the dashboard showed is scored: the latest scenario run of each origin.
+    Targets are business days, so one can fall on a market holiday (2027-01-01 for the 20th day
+    after 2026-12-04); it is scored at the last close before it rather than never."""
+    rows = conn.execute(
+        """
+        SELECT f.origin, f.ticker, f.horizon, f.model_ver, f.target_date, f.sol_price,
+               f.px_q05, f.px_q10, f.px_q25, f.px_q50, f.px_q75, f.px_q90, f.px_q95,
+               o.close::float8, o.sol_usclose::float8, t.close::float8, t.sol_usclose::float8,
+               (SELECT stddev_samp(r_px) FROM (
+                    SELECT h.r_px FROM mart.features_daily h
+                    WHERE h.ticker = f.ticker AND h.session_date <= f.origin AND h.r_px IS NOT NULL
+                    ORDER BY h.session_date DESC LIMIT 60) recent)
+        FROM ml.dat_forecasts f
+        JOIN mart.features_daily o ON o.ticker = f.ticker AND o.session_date = f.origin
+        JOIN mart.features_daily t ON t.ticker = f.ticker AND t.session_date = (
+            SELECT max(s.session_date) FROM mart.sessions s WHERE s.session_date <= f.target_date)
+        WHERE f.scenario LIKE 'stress%%' AND f.horizon = ANY(%s)
+          AND t.session_date > f.origin
+          AND o.close > 0 AND o.sol_usclose > 0 AND t.close > 0 AND t.sol_usclose > 0
+          AND f.model_run_id = (
+              SELECT r.model_run_id FROM ml.model_runs r
+              WHERE r.stage = 'dat_scenarios' AND r.origin = f.origin ORDER BY r.created_at DESC LIMIT 1)
+          AND NOT EXISTS (
+              SELECT 1 FROM ml.conditional_scores s
+              WHERE (s.origin, s.ticker, s.horizon, s.model_ver) = (f.origin, f.ticker, f.horizon, f.model_ver))
+          AND NOT EXISTS (  -- a split between origin and target would need rescaling; skip those
+              SELECT 1 FROM core.equity_prices_daily e
+              WHERE e.ticker = f.ticker AND e.session_date > f.origin AND e.session_date <= f.target_date
+                AND e.split_ratio <> 1)
+        ORDER BY f.origin, f.ticker, f.horizon, f.model_ver, f.sol_price
+        """,
+        (list(SCORE_HORIZONS),),
+    ).fetchall()
+    groups: dict[tuple, list[tuple]] = {}
+    for r in rows:
+        groups.setdefault(r[:5], []).append(r)
+    alphas = np.array(QUANTILES)
+    out = []
+    for (origin, ticker, horizon, model_ver, target), g in groups.items():
+        if len(g) < 2:
+            continue
+        close0, sol0, close1, sol1, sigma = g[0][13:18]
+        moves = np.array([math.log(r[5] / sol0) for r in g])
+        logq = np.log(np.array([r[6:13] for r in g], dtype=float))
+        q, extrapolated = read_grid(math.log(sol1 / sol0), moves, logq)
+        y = math.log(close1)
+
+        def loss(qs: np.ndarray, y: float = y) -> float:
+            d = y - qs
+            return float(np.mean(np.maximum(alphas * d, (alphas - 1) * d)))
+
+        rw = loss(math.log(close0) + np.array(Z7_LIST) * sigma * math.sqrt(horizon)) if sigma else None
+        out.append((origin, ticker, horizon, model_ver, target, close1, math.log(sol1 / sol0), extrapolated,
+                    math.exp(q[1]), math.exp(q[3]), math.exp(q[5]), loss(q), bool(q[1] <= y <= q[5]), rw))  # fmt: skip
+    if out:
+        with conn.cursor() as cur:
+            cur.executemany(
+                """INSERT INTO ml.conditional_scores (origin, ticker, horizon, model_ver, target_date, actual_px,
+                       sol_move, extrapolated, px_q10, px_q50, px_q90, wql, covered_80, wql_random_walk)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING""",
+                out,
+            )
+    return len(out)
+
+
 def load_paths(conn: psycopg.Connection, origin: dt.date) -> pd.DataFrame | None:
     rows = conn.execute(
         """SELECT target_date, q10, q50, q90 FROM ml.cov_forecasts
@@ -604,7 +695,7 @@ def forecast(conn: psycopg.Connection, origin: dt.date | None = None, stage: str
     paths = load_paths(conn, origin)
     if paths is None:
         return {**out, "status": "missing SOL paths; run the sol stage first"}
-    scored = score_forecasts(conn)
+    scored = score_forecasts(conn) + score_conditional(conn)
     done = conn.execute(
         "SELECT count(*) FROM ml.dat_forecasts WHERE origin = %s AND scenario = 'lgbm_q50'", (origin,)
     ).fetchone()[0]
