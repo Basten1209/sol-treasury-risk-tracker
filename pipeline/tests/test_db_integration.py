@@ -247,6 +247,212 @@ def test_build_computes_asof_metrics(conn):
     assert conn.execute("SELECT status FROM ops.builds").fetchone()[0] == "published"
 
 
+def test_build_restates_shares_across_a_split_and_carries_manual_items(conn):
+    """Four months of DFDV with a 7-for-1 split, a second balance sheet, a hand-entered debt item
+    and one company's bar arriving a day ahead of the others."""
+    from datrisk import build, etl
+    from datrisk.runs import Run, utcnow
+
+    migrate.migrate(conn, settings.MIGRATIONS_DIR)
+    companies.upsert(conn, companies.load_config(settings.COMPANIES_YAML))
+    ms = lambda s: int(dt.datetime.fromisoformat(s).timestamp() * 1000)
+    now = utcnow()
+    days = [dt.date(2025, 4, 8) + dt.timedelta(days=i) for i in range(137)]
+    days = [d for d in days if d.weekday() < 5]  # to 2025-08-22; exchange holidays are simply not sessions
+    split_day = dt.date(2025, 5, 20)
+    # provider rows are adjusted for the later split: $70 before it reads as $10
+    prices = [{"date": d.isoformat(), "open": 10.0, "high": 10.0, "low": 10.0, "close": 10.0, "adj_close": 10.0,
+               "volume": 1000.0, "stock_splits": 7.0 if d == split_day else 0.0} for d in days]  # fmt: skip
+    sol = {"prices": [[ms(f"{d.isoformat()}T19:30:00+00:00"), 100.0] for d in days]}  # 20:00 UTC close (EDT)
+    shares = [{"date": "2025-04-08", "shares": 2_000_000}, {"date": "2025-05-21", "shares": 14_000_000}]
+    tx = {"transactions": [{"date": ms("2025-04-07T00:00:00+00:00"), "type": "buy", "coin_id": "solana",
+                            "source_url": "https://www.globenewswire.com/news-release/2025/04/07/1/0/en/a.html",
+                            "holding_net_change": 1e6, "holding_balance": 1e6, "transaction_value_usd": 1e8,
+                            "average_entry_value_usd": 100.0}]}  # fmt: skip
+    fact = lambda end, v, filed: {
+        "end": end,
+        "val": v,
+        "filed": filed,
+        "form": "10-Q",
+        "accn": f"0001-25-{filed[5:7]}",
+    }
+    facts = {"facts": {"us-gaap": {
+        "ConvertibleDebtNoncurrent": {"units": {"USD": [fact("2025-03-31", 2e6, "2025-04-01"),
+                                                        fact("2025-06-30", 9e6, "2025-08-14")]}},
+        "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents": {"units": {"USD": [
+            fact("2025-03-31", 0, "2025-04-01"), fact("2025-06-30", 0, "2025-08-14")]}},
+    }}}  # fmt: skip
+    with Run(conn, "test") as run:
+        run.record("yfinance", "history", {"ticker": "DFDV"}, 200, prices, now)
+        # FWDI's feed already has the next day; the other core companies do not
+        ahead = [*prices, {**prices[-1], "date": "2025-08-25", "stock_splits": 0.0}]
+        run.record(
+            "yfinance", "history", {"ticker": "FWDI"}, 200, [{**r, "stock_splits": 0.0} for r in ahead], now
+        )
+        plain = [{**r, "stock_splits": 0.0} for r in prices]
+        run.record("yfinance", "history", {"ticker": "UPXI"}, 200, plain, now)
+        run.record("yfinance", "history", {"ticker": "HSDT"}, 200, plain[:-3], now)  # its feed stopped
+        run.record("yfinance", "shares_history", {"ticker": "DFDV"}, 200, shares, now)
+        run.record("coingecko", "/coins/solana/market_chart/range", {"interval": "hourly"}, 200, sol, now)
+        run.record("coingecko", "/public_treasury/defi-dev/transaction_history", {}, 200, tx, now)
+        run.record("sec", "data.sec.gov/api/xbrl/companyfacts/CIK0001805526.json", {}, 200, facts, now)
+    assert etl.run_etl(conn, run.run_id)["failed"] == 0
+    conn.execute(
+        """INSERT INTO core.manual_balance_sheet (ticker, as_of, item, label, value, currency, filed_at, source_url, entered_by)
+           VALUES ('DFDV', '2025-03-31', 'debt', 'loan under a company tag', 5e6, 'USD', '2025-04-01',
+                   'https://www.sec.gov/x', 'test')"""
+    )
+    result = build.build(conn)
+    assert result["status"] == "published", result
+    # the table stops at the last session every reporting core company has: not at FWDI's extra
+    # bar, and not three sessions back where HSDT's feed stopped
+    assert result["as_of_session"] == "2025-08-22"
+    get = lambda day: conn.execute(
+        """SELECT shares, debt, dilution_63, sps_change_63, flags->>'manual_carried_from', bs_as_of
+           FROM mart.features_daily WHERE ticker = 'DFDV' AND session_date = %s""",
+        (day,),
+    ).fetchone()
+    # 63 sessions back from 2025-07-15 is before the split: 2M shares then are 14M of today's
+    shares_now, _, dilution, sps, _, _ = get("2025-07-15")
+    assert float(shares_now) == 14e6
+    assert abs(dilution) < 1e-9 and abs(sps) < 1e-9
+    # the manual item belongs to the March balance sheet and stays on the June one, flagged
+    _, debt, _, _, carried, bs = get("2025-04-10")
+    assert (float(debt), carried, str(bs)) == (7e6, None, "2025-03-31")
+    _, debt, _, _, carried, bs = get("2025-08-20")
+    assert (float(debt), carried, str(bs)) == (14e6, "2025-03-31", "2025-06-30")
+    stale = next(c for c in result["checks"] if c["name"] == "manual_items_current")
+    assert not stale["ok"] and stale["detail"]["DFDV"]["entered_for"] == "2025-03-31"
+    # replaying the filing after the parser stops producing a date removes that row
+    conn.execute(
+        """INSERT INTO core.balance_sheet (ticker, as_of, source, currency, debt_total, preferred, cash, filed_at, source_url)
+           VALUES ('DFDV', '2025-05-31', 'sec', 'USD', 1, 0, 0, '2025-06-15', 'https://www.sec.gov/x')"""
+    )
+    assert etl.run_etl(conn, run.run_id)["failed"] == 0
+    kept = [
+        str(r[0])
+        for r in conn.execute("SELECT as_of FROM core.balance_sheet WHERE ticker = 'DFDV' ORDER BY 1")
+    ]
+    assert kept == ["2025-03-31", "2025-06-30"]
+    # loading the config again removes manual rows it does not list
+    companies.upsert(conn, companies.load_config(settings.COMPANIES_YAML))
+    left = conn.execute("SELECT entered_by FROM core.manual_balance_sheet WHERE ticker = 'DFDV'").fetchall()
+    assert left == [("test",)]  # only rows the config itself entered are replaced
+
+
+def test_a_listed_transaction_is_not_hidden_by_an_estimated_announcement_date(conn):
+    from datrisk import build, etl
+    from datrisk.runs import Run, utcnow
+
+    migrate.migrate(conn, settings.MIGRATIONS_DIR)
+    companies.upsert(conn, companies.load_config(settings.COMPANIES_YAML))
+    build.refresh_sessions(conn)
+    now = utcnow()
+    bought = now.date() - dt.timedelta(days=2)
+    stamp = int(dt.datetime(bought.year, bought.month, bought.day, tzinfo=dt.UTC).timestamp() * 1000)
+    tx = {"transactions": [{"date": stamp, "type": "buy", "coin_id": "solana", "source_url": "https://ir.example/news",
+                            "holding_net_change": 1000.0, "holding_balance": 1000.0, "transaction_value_usd": 0.0,
+                            "average_entry_value_usd": 0.0}]}  # fmt: skip
+    with Run(conn, "test") as run:
+        run.record("coingecko", "/public_treasury/defi-dev/transaction_history", {}, 200, tx, now)
+    etl.run_etl(conn, run.run_id)
+    conn.execute((build.SQL_DIR / "asof.sql").read_text())
+    source, announced, first_seen, available = conn.execute(
+        "SELECT announced_date_source, announced_date, first_seen_at, available_at FROM core.treasury_transactions"
+    ).fetchone()
+    # no dated URL and no 8-K: the announcement is an estimate ten weekdays out, but CoinGecko lists
+    # the purchase today, so it counts from now
+    assert source == "fixed_lag" and announced > now.date()
+    assert first_seen == now and available == now
+    # a later fetch of the same history does not move the first sighting
+    with Run(conn, "test") as later:
+        later.record(
+            "coingecko", "/public_treasury/defi-dev/transaction_history", {"page": 2}, 200, tx, utcnow()
+        )
+    etl.run_etl(conn, later.run_id)
+    assert conn.execute("SELECT first_seen_at FROM core.treasury_transactions").fetchone()[0] == now
+
+
+def test_conditional_scores_read_the_grid_at_the_realized_sol_move(conn):
+    """A published stress grid is scored once its target has closed, at the SOL move that happened."""
+    import uuid
+
+    from datrisk import build, forecast
+
+    migrate.migrate(conn, settings.MIGRATIONS_DIR)
+    companies.upsert(conn, companies.load_config(settings.COMPANIES_YAML))
+    build.refresh_sessions(conn)
+    origin, target = dt.date(2026, 11, 2), dt.date(2026, 11, 9)
+    holiday, eve = dt.date(2026, 11, 26), dt.date(2026, 11, 25)  # Thanksgiving and the session before it
+    days = [origin - dt.timedelta(days=i) for i in range(4, 0, -1)] + [origin, target, eve]
+    closes = [10.2, 9.9, 10.1, 9.8, 10.0, 8.8, 9.0]  # the stock ends 12% down, then 10%
+    sols = [100.0] * 5 + [90.0, 90.0]  # SOL ends 10% down
+    for i, (d, c, sol) in enumerate(zip(days, closes, sols, strict=True)):
+        conn.execute(
+            """INSERT INTO mart.features_daily (entity_id, session_date, ticker, close, sol_usclose, r_px)
+               VALUES ('defi-dev', %s, 'DFDV', %s, %s, %s)""",
+            (d, c, sol, math.log(c / closes[i - 1]) if i else None),
+        )
+    run_id = uuid.uuid4()
+    conn.execute(
+        "INSERT INTO ml.model_runs (model_run_id, origin, stage, model_ver, config) VALUES (%s, %s, 'dat_scenarios', 'test', '{}')",
+        (run_id, origin),
+    )
+    for x in forecast.STRESS:  # a stock that moves 1.2x SOL in logs, quantiles +-5% apart per normal score
+        move = forecast.stress_path(x)[4]  # five sessions into the path
+        q = [10.0 * math.exp(1.2 * move + 0.05 * z) for z in forecast.Z7_LIST]
+        conn.execute(
+            """INSERT INTO ml.dat_forecasts (origin, ticker, horizon, scenario, model_ver, target_date, sol_price,
+                   px_q05, px_q10, px_q25, px_q50, px_q75, px_q90, px_q95, model_run_id)
+               VALUES (%s, 'DFDV', 5, %s, 'test', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+            (origin, f"stress_{round(x * 100):+d}", target, 100.0 * math.exp(move), *q, run_id),
+        )
+    # the same origin from an older model run, and a later target that falls on a market holiday
+    old_run = uuid.uuid4()
+    conn.execute(
+        """INSERT INTO ml.model_runs (model_run_id, created_at, origin, stage, model_ver, config)
+           VALUES (%s, now() - interval '1 hour', %s, 'dat_scenarios', 'older', '{}')""",
+        (old_run, origin),
+    )
+    for x in (-0.2, 0.2):
+        move = forecast.stress_path(x)[4]
+        conn.execute(
+            """INSERT INTO ml.dat_forecasts (origin, ticker, horizon, scenario, model_ver, target_date, sol_price,
+                   px_q05, px_q10, px_q25, px_q50, px_q75, px_q90, px_q95, model_run_id)
+               VALUES (%s, 'DFDV', 5, %s, 'older', %s, %s, 1, 2, 3, 4, 5, 6, 7, %s)""",
+            (origin, f"stress_{round(x * 100):+d}", target, 100.0 * math.exp(move), old_run),
+        )
+        move = forecast.stress_path(x)[9]
+        q = [10.0 * math.exp(1.2 * move + 0.05 * z) for z in forecast.Z7_LIST]
+        conn.execute(
+            """INSERT INTO ml.dat_forecasts (origin, ticker, horizon, scenario, model_ver, target_date, sol_price,
+                   px_q05, px_q10, px_q25, px_q50, px_q75, px_q90, px_q95, model_run_id)
+               VALUES (%s, 'DFDV', 10, %s, 'test', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+            (origin, f"stress_{round(x * 100):+d}", holiday, 100.0 * math.exp(move), *q, run_id),
+        )
+    assert forecast.score_conditional(conn) == 2  # the published run only: 5 sessions and the holiday target
+    assert forecast.score_conditional(conn) == 0  # append-only: scored once
+    assert (
+        conn.execute("SELECT count(*) FROM ml.conditional_scores WHERE model_ver = 'older'").fetchone()[0]
+        == 0
+    )
+    late = conn.execute(
+        "SELECT target_date, actual_px FROM ml.conditional_scores WHERE horizon = 10"
+    ).fetchone()
+    assert late == (holiday, 9.0)  # scored at the close before the holiday
+    row = conn.execute(
+        """SELECT sol_move, extrapolated, px_q50, px_q10, px_q90, covered_80, wql, wql_random_walk
+           FROM ml.conditional_scores WHERE horizon = 5"""
+    ).fetchone()
+    sol_move, outside, q50, q10, q90, covered, wql, rw = row
+    assert abs(sol_move - math.log(0.9)) < 1e-12
+    # at five sessions the grid spans ln(0.6)/4 = -12.8% to +8.4%: a -10.5% log move is inside it
+    assert outside is False
+    assert abs(q50 - 10.0 * 0.9**1.2) < 1e-9  # exactly the beta the scenarios follow
+    assert q10 < 8.8 < q90 and covered is True
+    assert wql > 0 and rw > 0
+
+
 def test_alive_reconnects_after_the_server_ends_the_connection(db_url, monkeypatch):
     monkeypatch.setenv("DATABASE_URL", db_url)
     with (

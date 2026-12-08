@@ -9,6 +9,11 @@
   next open, beyond what SOL's move implies? Predictions are out of sample (expanding window).
 - cost_check: filing cost basis vs the transaction-based average at each quarter end.
 - lst_yield: staking yield implied by the treasury LST exchange rates observed so far.
+- cover_risk: how often SOL has moved as far as the distance to each company's cover price
+  within 4 and 12 weeks, at today's volatility (an empirical first-passage frequency), with
+  an out-of-sample calibration of that frequency on SOL's own history.
+- mnav_drawdowns: the drawdowns that followed each level of mNAV: the size of the effect the
+  validation only signs, and whether it is a dose-response.
 
 Pure functions take numpy arrays; the `run` driver reads mart/core tables and writes
 mart.score_validation, mart.analysis_stats and mart.weekend_signal.
@@ -32,6 +37,16 @@ BOOT = 500
 SEED = 20261207
 SCORES = ("v1", "v2a", "v2b")
 MIN_TRAIN_CLOSURES = 10
+FP_HORIZONS = (28, 84)  # calendar days: about 20 and 60 sessions
+FP_VOL_WINDOW = 30  # days of daily log returns behind sigma, as in the SOL random walk
+FP_BURN_IN = 730  # days of history before the first out-of-sample calibration point
+FP_LEVELS = (0.9, 0.8, 0.7, 0.6, 0.5)  # barriers tested in the calibration, as a share of the price
+FP_BINS = (0.0, 0.05, 0.15, 0.30, 0.50, 0.75, 1.0001)
+# SOL moves of the stress scenarios (forecast.STRESS without the flat one); their horizon of
+# 20 sessions is FP_HORIZONS[0] days
+SCENARIO_MOVES = (-0.40, -0.20, -0.10, 0.10, 0.20, 0.40)
+# mNAV levels (x) whose later drawdowns are tabulated: round numbers fixed here, not fitted
+MNAV_LEVELS = (0.0, 0.5, 0.75, 1.0, 1.5, 3.0, math.inf)
 DFDVX_POOL = "BtTEuKWDnujPVUmYe9uhcp7sH9fq1H4enYnDbWdompX6"
 
 # measure -> (kind, column or (version, column) in mart.risk_daily)
@@ -140,6 +155,92 @@ def passes_rule(rho: float, ci_hi: float, per_company: dict[str, float]) -> bool
         and sum(v < 0 for v in signs) >= min(3, len(signs))
         and len(signs) >= 3
     )
+
+
+def normal_cdf(x: float) -> float:
+    return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+
+
+def standardized_extremes(lp: np.ndarray, h: int, win: int = FP_VOL_WINDOW) -> dict[str, np.ndarray]:
+    """For each day t with `win` earlier returns and `h` later prices: the lowest and highest of
+    ln(S[t+j] / S[t]), j = 1..h, in units of sigma_t * sqrt(h), where sigma_t is the standard
+    deviation of the `win` daily log returns ending at t, and `end`, the move over the whole window
+    in the same units. `t` holds the positions in `lp`.
+
+    Dividing by the volatility of the day makes moves from calm and stormy periods comparable,
+    so their pooled distribution can be rescaled to today's volatility."""
+    n = len(lp)
+    if n < win + h + 2:
+        return {
+            k: np.array([], dtype=int if k == "t" else float) for k in ("t", "min", "max", "end", "sigma")
+        }
+    r = np.diff(lp)
+    t = np.arange(win, n - h)
+    sigma = np.array([r[i - win : i].std(ddof=1) for i in t])
+    fut = np.lib.stride_tricks.sliding_window_view(lp[1:], h)[t] - lp[t][:, None]
+    unit = sigma * math.sqrt(h)
+    ok = unit > 0
+    return {
+        "t": t[ok],
+        "min": fut.min(axis=1)[ok] / unit[ok],
+        "max": fut.max(axis=1)[ok] / unit[ok],
+        "end": fut[:, -1][ok] / unit[ok],
+        "sigma": sigma[ok],
+    }
+
+
+def touch_frequency(d: float, extremes: np.ndarray, below: bool = True) -> float:
+    """Share of past windows in which the price moved at least `d` volatility units against the
+    start: down to a barrier below (`extremes` = standardized minima) or up to one above (maxima)."""
+    if len(extremes) == 0 or not math.isfinite(d):
+        return math.nan
+    return float(np.mean(extremes <= -d) if below else np.mean(extremes >= d))
+
+
+def reflection_probability(d: float) -> float:
+    """P(a driftless Gaussian random walk touches a barrier d volatility units away) = 2 * Phi(-d)."""
+    return min(1.0, 2.0 * normal_cdf(-d)) if math.isfinite(d) else math.nan
+
+
+def first_passage_calibration(lp: np.ndarray, h: int, step: int = 7) -> dict[str, Any]:
+    """Out-of-sample check of the touch frequency on the price history itself. Every `step` days
+    after a burn-in, for barriers 10% to 50% below the price: the frequency predicted from windows
+    that had fully ended by that day (and the Gaussian reflection formula), against whether the
+    price touched the barrier within h days. Brier scores and a reliability table."""
+    ext = standardized_extremes(lp, h)
+    pred, gauss, hit = [], [], []
+    for k in range(0, len(ext["t"]), step):
+        t = ext["t"][k]
+        if t < FP_BURN_IN:
+            continue
+        prior = ext["min"][ext["t"] + h <= t]  # windows whose outcome was known at t
+        if len(prior) < 250:
+            continue
+        unit = ext["sigma"][k] * math.sqrt(h)
+        for level in FP_LEVELS:
+            d = -math.log(level) / unit
+            pred.append(touch_frequency(d, prior))
+            gauss.append(reflection_probability(d))
+            hit.append(float(ext["min"][k] <= -d))
+    if not pred:
+        return {"n": 0}
+    p, g, y = np.array(pred), np.array(gauss), np.array(hit)
+    bins = []
+    for lo, hi in itertools.pairwise(FP_BINS):
+        m = (p >= lo) & (p < hi)
+        if m.any():
+            bins.append({"lo": lo, "hi": min(hi, 1.0), "n": int(m.sum()), "predicted": float(p[m].mean()),
+                         "gaussian": float(g[m].mean()), "realized": float(y[m].mean())})  # fmt: skip
+    return {
+        "n": len(y),
+        "n_days": len(y) // len(FP_LEVELS),
+        "n_eff": round(len(y) / len(FP_LEVELS) * step / h, 1),  # non-overlapping windows
+        "base_rate": float(y.mean()),
+        "brier_empirical": float(np.mean((p - y) ** 2)),
+        "brier_gaussian": float(np.mean((g - y) ** 2)),
+        "brier_base_rate": float(np.mean((y.mean() - y) ** 2)),
+        "bins": bins,
+    }
 
 
 def ols(X: np.ndarray, y: np.ndarray) -> tuple[np.ndarray, float]:
@@ -523,6 +624,153 @@ def lst_yield(conn: psycopg.Connection) -> list[dict[str, Any]]:
     return out
 
 
+def _sol_daily(conn: psycopg.Connection) -> tuple[list[dt.date], np.ndarray]:
+    rows = conn.execute(
+        """SELECT (source_ts AT TIME ZONE 'UTC')::date, price_usd::float8 FROM core.coin_prices
+           WHERE coin_id = 'solana' AND series = 'daily' AND price_usd > 0
+             AND source_ts = date_trunc('day', source_ts AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'
+           ORDER BY 1"""
+    ).fetchall()
+    return [r[0] for r in rows], np.log(np.array([r[1] for r in rows], dtype=float))
+
+
+def cover_risk(conn: psycopg.Connection) -> dict[str, Any]:
+    """How likely is SOL to reach each company's cover price?
+
+    The distance to the cover price S* is d = |ln(S / S*)| / (sigma * sqrt(h)), with sigma the
+    standard deviation of SOL's last 30 daily log returns and h the horizon in days: the move
+    needed, in units of what SOL typically does over the horizon. The probability shown is the
+    share of all past h-day windows (since 2020) in which SOL moved at least d of its own
+    volatility units in that direction at some point. A driftless Gaussian random walk watched
+    continuously would give 2 * Phi(-d). Watched at daily closes even a Gaussian walk touches a
+    near barrier 10-15% less often than that, and SOL reaches a far one (d >= 2) several times more
+    often (fat tails, volatility clustering), so the empirical frequency is used and the formula
+    is kept only as the comparison in the calibration."""
+    days, lp = _sol_daily(conn)
+    session = conn.execute("SELECT max(session_date) FROM mart.features_daily").fetchone()[0]
+    out: dict[str, Any] = {
+        "vol_window": FP_VOL_WINDOW,
+        "horizons": list(FP_HORIZONS),
+        "companies": [],
+        "curves": {},
+    }
+    if session is None or len(lp) < FP_VOL_WINDOW + max(FP_HORIZONS) + 2:
+        return out
+    upto = max((i for i, d in enumerate(days) if d <= session), default=None)
+    if upto is None or upto < FP_VOL_WINDOW:
+        return out
+    sigma = float(np.diff(lp[: upto + 1])[-FP_VOL_WINDOW:].std(ddof=1))
+    ext = {h: standardized_extremes(lp[: upto + 1], h) for h in FP_HORIZONS}
+    grid = [round(0.1 * k, 1) for k in range(41)]
+    out.update(
+        as_of=session.isoformat(),
+        sigma_daily=sigma,
+        history={"from": days[0].isoformat(), "to": days[upto].isoformat(), "windows": {str(h): len(ext[h]["min"]) for h in FP_HORIZONS}},
+        curves={
+            str(h): {
+                "d": grid,
+                "down": [touch_frequency(d, ext[h]["min"]) for d in grid],
+                "up": [touch_frequency(d, ext[h]["max"], below=False) for d in grid],
+                "gaussian": [reflection_probability(d) for d in grid],
+            }
+            for h in FP_HORIZONS
+        },
+        calibration={str(h): first_passage_calibration(lp[: upto + 1], h) for h in FP_HORIZONS},
+        # how often SOL ended a 28-day window at least as far from its start as each stress
+        # scenario, at today's volatility: what gives the scenario grid a sense of proportion
+        scenarios={
+            "horizon_days": FP_HORIZONS[0],
+            "moves": [
+                {
+                    "move": x,
+                    "p_beyond": float(
+                        np.mean(ext[FP_HORIZONS[0]]["end"] <= math.log(1 + x) / (sigma * math.sqrt(FP_HORIZONS[0])))
+                        if x < 0
+                        else np.mean(ext[FP_HORIZONS[0]]["end"] >= math.log(1 + x) / (sigma * math.sqrt(FP_HORIZONS[0])))
+                    ),
+                }
+                for x in SCENARIO_MOVES
+            ],
+        },
+    )  # fmt: skip
+    rows = conn.execute(
+        """SELECT f.ticker, f.sol_usclose::float8, f.cover_px::float8, f.cover_px_liquid::float8,
+                  f.locked_share, f.net_claims::float8
+           FROM mart.features_daily f JOIN core.companies c USING (entity_id)
+           WHERE f.session_date = %s AND f.net_claims > 0 AND f.cover_px > 0 AND f.sol_usclose > 0
+           ORDER BY f.ticker""",
+        (session,),
+    ).fetchall()
+    for ticker, sol, cover, liquid, locked, _ in rows:
+
+        def level(px: float, sol: float = sol) -> dict[str, Any]:
+            below = sol < px  # SOL is already under the level: the question becomes getting back above
+            res: dict[str, Any] = {
+                "price": px,
+                "direction": "recover" if below else "fall",
+                "log_distance": abs(math.log(sol / px)),
+            }
+            for h in FP_HORIZONS:
+                d = abs(math.log(sol / px)) / (sigma * math.sqrt(h))
+                res[str(h)] = {
+                    "d": d,
+                    "p": touch_frequency(d, ext[h]["max"] if below else ext[h]["min"], below=not below),
+                    "p_gaussian": reflection_probability(d),
+                }
+            return res  # fmt: skip
+
+        entry = {"ticker": ticker, "sol": sol, "cover": level(cover)}
+        if liquid and liquid > 0 and locked and locked > 0:
+            entry["cover_liquid"] = level(liquid)
+        out["companies"].append(entry)
+    return out
+
+
+def mnav_drawdowns(panel: dict[str, dict[str, np.ndarray]]) -> dict[str, Any]:
+    """The drawdowns that followed each level of mNAV, pooled over the core companies: quartiles of
+    the next-20- and 60-session maximum drawdown and the median 20-session return in excess of
+    beta x SOL, per fixed mNAV band. The validation gives the sign of this relation; this gives its
+    size, and shows whether it is a dose-response or only the extremes. Windows overlap and the
+    sample is one SOL cycle, so each band also reports its non-overlapping count and which
+    companies it comes from."""
+    out: dict[str, Any] = {"levels": [x for x in MNAV_LEVELS if math.isfinite(x)], "measures": {}}
+    for name, col in (("mNAV (market cap)", "mnav_mcap"), ("mNAV (EV)", "mnav")):
+        x, tick = [], []
+        y: dict[str, list[np.ndarray]] = {"maxdd_20": [], "maxdd_60": [], "excess_20": []}
+        for t, a in panel.items():
+            x.append(a[col])
+            tick += [t] * len(a[col])
+            for h in HORIZONS:
+                ft = forward_targets(a["lp"], a["ls"], a["beta_60"], h)
+                y[f"maxdd_{h}"].append(ft["maxdd"])
+                if h == 20:
+                    y["excess_20"].append(ft["excess"])
+        if not x:
+            continue
+        xv, tv = np.concatenate(x), np.array(tick)
+        yv = {k: np.concatenate(v) for k, v in y.items()}
+        bands = []
+        for lo, hi in itertools.pairwise(MNAV_LEVELS):
+            inside = (xv >= lo) & (xv < hi)
+            band: dict[str, Any] = {"lo": lo, "hi": hi if math.isfinite(hi) else None}
+            for h in HORIZONS:
+                m = inside & ~np.isnan(yv[f"maxdd_{h}"])
+                q = np.percentile(yv[f"maxdd_{h}"][m], [25, 50, 75]) if m.sum() >= 20 else [math.nan] * 3
+                band[f"maxdd_{h}"] = {
+                    "n": int(m.sum()),
+                    "n_eff": round(float(m.sum()) / h, 1),
+                    "p25": float(q[0]),
+                    "p50": float(q[1]),
+                    "p75": float(q[2]),
+                    "by_company": {t: int((m & (tv == t)).sum()) for t in panel if (m & (tv == t)).any()},
+                }
+            m = inside & ~np.isnan(yv["excess_20"])
+            band["excess_20_p50"] = float(np.median(yv["excess_20"][m])) if m.sum() >= 20 else math.nan
+            bands.append(band)
+        out["measures"][name] = bands
+    return out
+
+
 def _r(v: Any, nd: int = 2) -> float | None:
     return None if v is None else round(float(v), nd)
 
@@ -537,6 +785,8 @@ def run(conn: psycopg.Connection) -> dict[str, Any]:
         "weekend_signal": weekend_signal(conn),
         "cost_check": cost_check(conn),
         "lst_yield": lst_yield(conn),
+        "cover_risk": cover_risk(conn),
+        "mnav_drawdowns": mnav_drawdowns(panel),
     }
     with conn.cursor() as cur:
         cur.executemany(
