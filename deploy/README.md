@@ -50,15 +50,29 @@ disabling and re-enabling the workflow did not help. As a fallback, a launchd ag
 dispatches the same jobs through the `gh` CLI's existing login:
 
 ```bash
-python3 scripts/dispatch_fallback.py --dry-run     # what is due and not yet dispatched
+python3 scripts/dispatch_fallback.py --dry-run     # each job's state and what the next tick would send
 python3 scripts/dispatch_fallback.py --install     # every 5 minutes; catches up after sleep
 python3 scripts/dispatch_fallback.py --uninstall
 tail ~/Library/Logs/datrisk-dispatch.log
 ```
 
-It mirrors the cron table, dispatches each job at most once per due time, and stops by itself
-once GitHub's schedule produces a run. It needs the Mac to be awake; a missed run is sent at
-the next wake-up.
+It mirrors the cron table and decides job by job. Every run is named after its job (`run-name` in the
+workflow), so a job counts as done when a run with its name exists since it was due, whether GitHub's schedule
+or the fallback started it. GitHub's schedule gets a 15-minute head start. One job is sent per tick, and none
+while a run is queued or in progress: the workflow's concurrency group keeps a single pending run and cancels
+the others. A dispatched run that was cancelled anyway is sent again, up to three times per due time. It needs
+the Mac to be awake; after sleep the missed jobs are sent one per tick, the daily close first.
+
+GitHub's schedule has stayed unreliable: on the night of 2026-12-07 it delivered one hourly job 37 minutes
+late and a crypto refresh 101 minutes late, and dropped five hourly jobs in a row. A late scheduled run can
+therefore repeat a job the fallback already ran. That is harmless (every job is idempotent) and costs a few
+minutes of runner time.
+
+**After a change to a parser, to `config/companies.yaml` or to the SQL.** Nothing has to be re-fetched:
+`uv run datrisk load-companies && uv run datrisk etl && uv run datrisk build` rebuilds every `core` row from the
+stored raw responses and then the metrics (about a minute). The next `daily-close` does the same for the sources
+it fetches, SEC filings included, so a deployed fix reaches production by itself within a day; run the three
+commands against `DATABASE_URL` to apply it at once, and `datrisk backtest` if the forecasting code changed.
 
 ## 3. Vercel (dashboard)
 
