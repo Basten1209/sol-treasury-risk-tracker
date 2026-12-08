@@ -481,7 +481,7 @@ Analyst 접근은 2026-12-31에 끝난다. Demo로 내려가면 `holding_chart`�
 | **Methodology & Track record** | 지표 정의, 리스크 가중치, 비교군 백테스트(oracle 포함), 라이브 채점, 데이터 품질과 소스별 최신 시각 | `ml.backtest_metrics`, `ml.forecast_scores`, `ops.builds` |
 
 - 모든 화면 하단에 CoinGecko 출처 표기와 "not financial advice" 문구를 둔다.
-- 차트: TradingView `lightweight-charts`(시계열), Recharts(표·매트릭스).
+- 차트: 처음에는 TradingView `lightweight-charts`를 썼고, 2026-12-08부터 페이지 색 변수를 그대로 쓰는 자체 SVG 컴포넌트(`web/src/components/chart.tsx`, `static-charts.tsx`)로 바꿨다. 예측 구간 띠, 끝값 라벨, 표 안 공유축 차트, 다크 모드 전환이 이유다.
 - DB 접근은 서버 컴포넌트에서만 한다(`dashboard_ro`). 클라이언트 번들에는 연결 문자열이나 키가 들어가지 않는다.
 
 ---
