@@ -62,15 +62,15 @@ CoinGecko is the main data source. Every response is stored as JSONB in `raw.res
 
 ## What anticipates drawdowns?
 
-Every build tests each risk measure against what happened next: the Spearman correlation with the stock's maximum drawdown over the next 20 and 60 sessions, pooled over the four core companies, with a moving-block bootstrap interval ([`pipeline/datrisk/analysis.py`](pipeline/datrisk/analysis.py)). A composite score is shown only if it passes a rule fixed before testing (negative correlation, interval below zero, same sign at three of four companies). On data to 2026-12-04, after the corrections listed below:
+Every build tests each risk measure against what happened next: the Spearman correlation with the stock's maximum drawdown over the next 20 and 60 sessions, pooled over the four core companies, with a moving-block bootstrap interval ([`pipeline/datrisk/analysis.py`](pipeline/datrisk/analysis.py)). A composite score is shown only if it passes a rule fixed before testing (negative correlation, interval below zero, same sign at three of four companies). On data to 2026-12-07, after the corrections listed below:
 
 | Measure | ρ with next 20-session max drawdown (95% interval) | Companies with ρ < 0 | 20 sessions | 60 sessions |
 |---|---|---|---|---|
 | Risk score v1 (cost cushion, β, mNAV gap, dilution, forecast) | +0.26 [+0.16, +0.41] | 2 / 4 | no | no |
-| Risk score v2a (solvency, premium, dilution, shrunk β) | +0.02 [−0.19, +0.21] | 0 / 4 | no | no |
+| Risk score v2a (solvency, premium, dilution, shrunk β) | +0.02 [−0.18, +0.22] | 0 / 4 | no | no |
 | Risk score v2b (v2a + cost cushion when indebted) | +0.07 [−0.13, +0.26] | 0 / 4 | no | no |
-| mNAV (EV) alone | −0.28 [−0.43, −0.13] | 3 / 4 | yes | no (2 / 4) |
-| **mNAV (market cap) alone** | **−0.36 [−0.59, −0.17]** | **4 / 4** | **yes** | **yes (−0.43, 4 / 4)** |
+| mNAV (EV) alone | −0.28 [−0.44, −0.13] | 3 / 4 | yes | no (2 / 4) |
+| **mNAV (market cap) alone** | **−0.35 [−0.59, −0.17]** | **4 / 4** | **yes** | **yes (−0.43, 4 / 4)** |
 
 So the dashboard shows no composite score. It orders companies by distance to the cover price (a structural measure: the sample has no default to validate it against) and shows both mNAVs, marked with what the test said. Which mNAV leads is read from this table at render time, not written into the pages.
 
@@ -78,28 +78,28 @@ Three further results turn those signs into sizes, each computed in the build an
 
 - **mNAV is a dose-response, above about 0.75×.** The median next-20-session maximum drawdown was −22% when market-cap mNAV was under 0.5×, −23% at 0.5–0.75×, −32% at 0.75–1×, −36% at 1–1.5×, −44% at 1.5–3× and −54% at 3× or more. All four companies are in the two lowest bands today.
 - **mNAV (EV) = mNAV (market cap) + net debt ÷ SOL value.** The leverage term moves the wrong way in this sample (debt weighs more after SOL has already fallen), which is why the EV version is the weaker predictor although it is the right measure of what the whole company is valued at.
-- **How much of each stock is SOL.** Over the last 60 sessions SOL explained 79% of FWDI's daily variance, 63% of HSDT's, 58% of DFDV's and 53% of UPXI's (R²), and 12% of SKYA's, which sold its SOL in October.
-- **How likely SOL is to reach a cover price.** The distance is expressed in SOL's own volatility units, d = |ln(SOL ÷ cover)| ÷ (σ₃₀ √h), and the probability is the share of all h-day windows since 2020 in which SOL moved at least d. On 2026-12-04: DFDV's cover price ($49, SOL −21%) was reached within 12 weeks in 37% of such windows; SOL rose the 47% that UPXI needs to be back above its own in 31%. A Gaussian random walk (2Φ(−d)) is too low far from the barrier by several times; out of sample (weekly since 2022, barriers 10–50% below) the empirical frequency has a Brier score of 0.132 at 4 weeks against 0.162 for the base rate.
+- **How much of each stock is SOL.** Over the last 60 sessions SOL explained 79% of FWDI's daily variance, 63% of HSDT's, 59% of DFDV's and 53% of UPXI's (R²), and 13% of SKYA's, which sold its SOL in October.
+- **How likely SOL is to reach a cover price.** The distance is expressed in SOL's own volatility units, d = |ln(SOL ÷ cover)| ÷ (σ₃₀ √h), and the probability is the share of all h-day windows since 2020 in which SOL moved at least d. On 2026-12-07, after a 16% fall in SOL on 2026-12-04 had lifted σ₃₀ from 3.3% to 4.6% a day: DFDV's cover price ($49, SOL −17%) was reached within 12 weeks in 54% of such windows; SOL rose the 53% that UPXI needs to be back above its own in 37%. A Gaussian random walk (2Φ(−d)) is too low far from the barrier by several times; out of sample (weekly since 2022, barriers 10–50% below) the empirical frequency has a Brier score of 0.134 at 4 weeks against 0.163 for the base rate.
 
-A constant β of 1 predicts next quarter's β better than the measured β (mean absolute error 0.23 vs 0.35), and DFDVx's weekend move anticipates the Monday gap (correlation 0.48 over 31 closures) only because it tracks SOL: out of sample it adds nothing beyond β × SOL's weekend move. The plan and full results are in [`docs/analysis-plan.md`](docs/analysis-plan.md).
+A constant β of 1 predicts next quarter's β better than the measured β (mean absolute error 0.23 vs 0.35), and DFDVx's weekend move anticipates the Monday gap (correlation 0.47 over 32 closures) only because it tracks SOL: out of sample it adds nothing beyond β × SOL's weekend move. The plan and full results are in [`docs/analysis-plan.md`](docs/analysis-plan.md).
 
 ## Forecasts and how far to trust them
 
-LightGBM quantile models of SOL, with and without Solana network activity, are cross-validated against a random walk per quantile and used only where they win (on 2026-12-04 the random walk won all three quantiles, and the dashboard says so). Each core company's share price is then forecast under ten SOL paths: Chronos-2's quantiles averaged with a β line (last price + shrunk β × the SOL path, with a band from the residual volatility).
+LightGBM quantile models of SOL, with and without Solana network activity, are cross-validated against a random walk per quantile and used only where they win (on 2026-12-07 the random walk won all three quantiles, and the dashboard says so). Each core company's share price is then forecast under ten SOL paths: Chronos-2's quantiles averaged with a β line (last price + shrunk β × the SOL path, with a band from the residual volatility).
 
 The average came out of `datrisk experiment` ([`pipeline/datrisk/experiments.py`](pipeline/datrisk/experiments.py)), which scores 29 Chronos-2 setups on 26 origins with the SOL path known: dropping each covariate, adding network activity in several forms, and switching the target from the log price to the daily return or to the excess return over β × SOL. At 20 sessions none beat the plain β line, which beat Chronos-2 alone by 14% (block-bootstrap interval below zero); their average is within noise of the line at 20 sessions and best at 10, so the dashboard publishes the average.
 
-The weekly backtest ([`pipeline/datrisk/backtest.py`](pipeline/datrisk/backtest.py)) scores eleven variants on 26 origins:
+The weekly backtest ([`pipeline/datrisk/backtest.py`](pipeline/datrisk/backtest.py)) scores eleven variants on 26 origins (to 2026-12-07):
 
 | 20 sessions, pinball loss on the log price | Loss | 80% range held |
 |---|---|---|
-| Random walk | 0.0627 | 76% |
-| Chronos-2 without SOL (best of three) | 0.0655 | 79% |
-| Chronos-2 given the SOL path that happened | 0.0360 | 83% |
-| Average with the β line, same path | 0.0318 | 86% |
-| **The published stress grid, read at the SOL move that happened** | **0.0313** | **88%** |
+| Random walk | 0.0711 | 74% |
+| Chronos-2 without SOL (best of three) | 0.0736 | 71% |
+| Chronos-2 given the SOL path that happened | 0.0379 | 83% |
+| Average with the β line, same path | 0.0331 | 87% |
+| **The published stress grid, read at the SOL move that happened** | **0.0327** | **87%** |
 
-The last row is the display itself: seven straight SOL paths, read between the two nearest at the move that occurred. Each column of the stress table also carries how often SOL has ended four weeks that far from its start at today's volatility (3% of windows for −40%, 10% for +40%), so the grid is not read as seven equally likely outcomes. It is as accurate as giving the model SOL's actual day-by-day path, so the scenario grid loses nothing by drawing straight lines, and it halves the random walk's error. Without knowing SOL nothing beats the random walk, which is why the dashboard shows forecasts per scenario and never a price target. The backtest also stores where outcomes fell among the forecast quantiles (the 80% range is slightly wide; outcomes above the 75th percentile are rarer than forecast), and every published forecast is scored the same way once its target session closes (`ml.conditional_scores`).
+The last row is the display itself: seven straight SOL paths, read between the two nearest at the move that occurred. Each column of the stress table also carries how often SOL has ended four weeks that far from its start at today's volatility (on 2026-12-07, 5% of windows for −40% and 16% for +40%), so the grid is not read as seven equally likely outcomes. It is as accurate as giving the model SOL's actual day-by-day path, so the scenario grid loses nothing by drawing straight lines, and it halves the random walk's error. Without knowing SOL nothing beats the random walk, which is why the dashboard shows forecasts per scenario and never a price target. The backtest also stores where outcomes fell among the forecast quantiles (the 80% range is slightly wide; outcomes above the 75th percentile are rarer than forecast), and every published forecast is scored the same way once its target session closes (`ml.conditional_scores`).
 
 ## Data corrections found by QA (2026-12-08)
 
