@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useSyncExternalStore } from "react";
 
 const PAGES = [
   { href: "/", label: "Overview" },
@@ -36,6 +37,13 @@ export function NavLinks({ pathname }: { pathname: string | null }) {
   );
 }
 
+const subscribe = () => () => {};
+
 export function Nav() {
-  return <NavLinks pathname={usePathname()} />;
+  const pathname = usePathname();
+  // When Vercel regenerates "/", the server renders these links with a pathname that matches none of
+  // them, and React keeps the server's attributes where they differ on hydration, so the home page
+  // had no active item. Once hydrated, the links are mounted again from the browser's own URL.
+  const hydrated = useSyncExternalStore(subscribe, () => true, () => false);
+  return <NavLinks key={hydrated ? "client" : "server"} pathname={pathname} />;
 }
