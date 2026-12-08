@@ -1,10 +1,12 @@
 -- available_at: when the market could know each value (plan 5.6). Idempotent.
 
--- Holdings and cost from transactions: the session after the announcement date.
+-- Holdings and cost from transactions: the session after the announcement date, or the moment
+-- CoinGecko first listed the transaction if that came sooner (an estimated announcement date
+-- must not hide what is already public).
 UPDATE core.treasury_transactions
-SET available_at = mart.next_open_after(announced_date)
+SET available_at = least(mart.next_open_after(announced_date), first_seen_at)
 WHERE announced_date IS NOT NULL
-  AND available_at IS DISTINCT FROM mart.next_open_after(announced_date);
+  AND available_at IS DISTINCT FROM least(mart.next_open_after(announced_date), first_seen_at);
 
 -- SEC filings: the session after the filing date.
 UPDATE core.shares_outstanding

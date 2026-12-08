@@ -26,6 +26,25 @@ MART_TABLES = (
     "mart.analysis_stats",
     "mart.weekend_signal",
 )
+# Counted at each build for the pipeline diagram on the methodology page (ops.builds.row_counts).
+COUNTED_TABLES = (
+    "raw.responses",
+    "core.coin_prices",
+    "core.coin_ohlc_daily",
+    "core.onchain_ohlcv",
+    "core.equity_prices_daily",
+    "core.shares_outstanding",
+    "core.balance_sheet",
+    "core.crypto_asset_facts",
+    "core.treasury_transactions",
+    "core.chain_metrics_daily",
+    "core.lst_exchange_rates",
+    "ml.cov_forecasts",
+    "ml.dat_forecasts",
+    "ml.backtest_metrics",
+    "ml.experiments",
+    "ml.conditional_scores",
+)
 CALENDAR_START = dt.date(2020, 1, 1)
 
 
@@ -79,6 +98,17 @@ def run_checks(conn: psycopg.Connection) -> list[dict[str, Any]]:
         (latest,),
     )
     add("sol_at_latest_close", "fatal", missing_sol == 0, {"session": str(latest), "missing": missing_sol})
+    # The session the table ends on against the latest session that closed at least 90 minutes ago.
+    # A failed equity fetch leaves the previous session in place and every other check green.
+    expected = _scalar(
+        conn, "SELECT max(session_date) FROM mart.sessions WHERE close_utc <= now() - interval '90 minutes'"
+    )
+    add(
+        "latest_session_is_current",
+        "warn",
+        latest is not None and expected is not None and latest >= expected,
+        {"published": str(latest), "latest_closed": str(expected)},
+    )
     no_price = [
         r[0]
         for r in conn.execute(
@@ -111,6 +141,31 @@ def run_checks(conn: psycopg.Connection) -> list[dict[str, Any]]:
         not unattributed,
         [[e, d, float(u)] for e, d, u in unattributed],
     )
+    pending = conn.execute(
+        """SELECT ticker, shares, (flags->>'shares_jump_pending')::numeric FROM mart.features_daily
+           WHERE session_date = %s AND flags ? 'shares_jump_pending'""",
+        (latest,),
+    ).fetchall()
+    # a share count that jumped more than 1.5x and is held until confirmed (features.sql, share_obs)
+    add("share_count_jump_pending", "info", not pending, {t: [float(a), float(b)] for t, a, b in pending})
+    # Transactions that CoinGecko's latest history for the company no longer lists: a correction
+    # upstream leaves the old row behind, and it still moves holdings. Reported, not deleted: a
+    # partial fetch would look the same.
+    gone = conn.execute(
+        """WITH latest AS (
+               SELECT DISTINCT ON (endpoint) endpoint, run_id FROM ops.requests
+               WHERE endpoint LIKE '/public_treasury/%/transaction_history' AND raw_id IS NOT NULL
+               ORDER BY endpoint, fetched_at DESC),
+           ids AS (
+               SELECT split_part(r.endpoint, '/', 3) AS entity_id, r.raw_id
+               FROM ops.requests r JOIN latest l USING (endpoint, run_id) WHERE r.raw_id IS NOT NULL)
+           SELECT t.entity_id, t.tx_date::text, t.holding_balance
+           FROM core.treasury_transactions t
+           WHERE EXISTS (SELECT 1 FROM ids WHERE ids.entity_id = t.entity_id)
+             AND NOT EXISTS (SELECT 1 FROM ids WHERE ids.entity_id = t.entity_id AND ids.raw_id = t.raw_id)
+           ORDER BY 1, 2"""
+    ).fetchall()
+    add("transactions_in_latest_history", "warn", not gone, [[e, d, float(b)] for e, d, b in gone])
     # Latest SEC cover-page count vs Yahoo's count on the same date (within a week). Comparing
     # the two latest values flagged real changes in between, e.g. SKYA's 2026-11 tender offer.
     diverge = conn.execute(
@@ -128,6 +183,39 @@ def run_checks(conn: psycopg.Connection) -> list[dict[str, Any]]:
            WHERE abs(s.shares / y.shares - 1) > 0.10"""
     ).fetchall()
     add("share_sources_agree", "warn", not diverge, {t: [d, float(a), float(b)] for t, d, a, b in diverge})
+    # Debt-like XBRL facts that the config neither sums nor ignores (etl.CLAIM_TAGS), in every
+    # balance sheet since shortly before the company's first SOL purchase. A tag is fine when its
+    # value equals a configured line or their total (the same amount under a broader tag); anything
+    # else material may be a claim missing from EV. The latest balance sheet drives today's numbers
+    # (warn); earlier ones only shaped history (info).
+    latest_gap: dict[str, Any] = {}
+    past_gaps: dict[str, Any] = {}
+    rows = conn.execute(
+        """SELECT b.ticker, b.as_of::text, b.debt_total, b.preferred, b.cash, b.xbrl_tags,
+                  b.as_of = max(b.as_of) OVER (PARTITION BY b.ticker) AS is_latest
+           FROM core.balance_sheet b JOIN core.companies c USING (ticker)
+           WHERE b.source = 'sec' AND b.as_of >= c.pivot_date - 100 ORDER BY b.ticker, b.as_of"""
+    ).fetchall()
+    for ticker, as_of, debt, pref, cash, tags, is_latest in rows:
+        miss = unsummed_claims(tags or {}, float(debt or 0), float(pref or 0), float(cash or 0))
+        if miss and is_latest:
+            latest_gap[ticker] = {"as_of": as_of, **miss}
+        elif miss:
+            past_gaps.setdefault(ticker, {})[as_of] = miss
+    add("debt_tags_complete", "warn", not latest_gap, latest_gap)
+    add("debt_tags_complete_history", "info", not past_gaps, past_gaps)
+    carried = conn.execute(
+        """SELECT ticker, flags->>'manual_carried_from', bs_as_of::text FROM mart.features_daily
+           WHERE session_date = %s AND flags ? 'manual_carried_from'""",
+        (latest,),
+    ).fetchall()
+    # a manual balance-sheet item older than the filing it is added to: re-read the new filing
+    add(
+        "manual_items_current",
+        "warn",
+        not carried,
+        {t: {"entered_for": d, "balance_sheet": b} for t, d, b in carried},
+    )
     # SOL count in the latest filing vs CoinGecko's balance on the same date (plan K)
     holdings_gap = conn.execute(
         """SELECT DISTINCT ON (q.ticker) q.ticker, q.period_end::text, q.sol_units, q.cg_holdings
@@ -145,6 +233,22 @@ def run_checks(conn: psycopg.Connection) -> list[dict[str, Any]]:
     ).fetchall()
     add("coingecko_mnav_reference", "info", True, {t: [float(a or 0), float(b)] for t, a, b in cg_gap})
     return checks
+
+
+def unsummed_claims(
+    tags: dict[str, Any], debt: float, preferred: float, cash: float = 0.0
+) -> dict[str, float]:
+    """Debt-like facts on a balance-sheet row (xbrl_tags._other) that no configured line explains:
+    not within 2% of a configured debt or preferred line or their total. Reported when together
+    they exceed 5% of the configured claims (at least $1M). The cash line is not an explanation:
+    a loan the size of the cash balance is still a loan. Only us-gaap names are known
+    (etl.CLAIM_TAGS), so an IFRS filer is not covered."""
+    other = tags.get("_other") or {}
+    claims = debt + preferred
+    lines = [float(v) for k, v in tags.items() if k != "_other" and v and abs(float(v) - cash) > 0.5]
+    known = [k for k in (*lines, debt, preferred, claims) if k > 0]
+    loose = {t: float(v) for t, v in other.items() if not any(abs(float(v) - k) <= 0.02 * k for k in known)}
+    return loose if sum(loose.values()) > max(1e6, 0.05 * claims) else {}
 
 
 def freshness(conn: psycopg.Connection) -> dict[str, str | None]:
@@ -181,10 +285,12 @@ def build(conn: psycopg.Connection) -> dict[str, Any]:
             checks = run_checks(conn)
             if any(c["severity"] == "fatal" and not c["ok"] for c in checks):
                 raise GateFailed(checks)
-            counts = {t: _scalar(conn, f"SELECT count(*) FROM {t}") for t in MART_TABLES}
+            counts = {t: _scalar(conn, f"SELECT count(*) FROM {t}") for t in (*MART_TABLES, *COUNTED_TABLES)}
+            for source, n in conn.execute("SELECT source, count(*) FROM raw.responses GROUP BY 1").fetchall():
+                counts[f"raw.responses/{source}"] = n
             latest = _scalar(conn, "SELECT max(session_date) FROM mart.features_daily")
             conn.execute(
-                """UPDATE ops.builds SET status = 'published', finished_at = now(), as_of_session = %s,
+                """UPDATE ops.builds SET status = 'published', finished_at = clock_timestamp(), as_of_session = %s,
                        checks = %s, freshness = %s, row_counts = %s, risk_version = %s WHERE build_id = %s""",
                 (
                     latest,
@@ -197,13 +303,13 @@ def build(conn: psycopg.Connection) -> dict[str, Any]:
             )
     except GateFailed as e:
         conn.execute(
-            "UPDATE ops.builds SET status = 'failed', finished_at = now(), checks = %s, error = %s WHERE build_id = %s",
+            "UPDATE ops.builds SET status = 'failed', finished_at = clock_timestamp(), checks = %s, error = %s WHERE build_id = %s",
             (Jsonb(e.checks), str(e), build_id),
         )
         return {"build_id": str(build_id), "status": "failed", "error": str(e), "checks": e.checks}
     except Exception as e:
         conn.execute(
-            "UPDATE ops.builds SET status = 'failed', finished_at = now(), error = %s WHERE build_id = %s",
+            "UPDATE ops.builds SET status = 'failed', finished_at = clock_timestamp(), error = %s WHERE build_id = %s",
             (f"{type(e).__name__}: {e}"[:2000], build_id),
         )
         raise

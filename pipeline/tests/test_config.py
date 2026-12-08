@@ -62,3 +62,29 @@ def test_manual_crypto_entries_need_a_source(tmp_path):
         assert "manual_crypto entry missing note" in str(e)
     else:
         raise AssertionError("invalid manual_crypto accepted")
+
+
+def test_balance_sheet_tags_accept_alternatives_and_reject_other_shapes(tmp_path):
+    import yaml
+
+    from datrisk import etl
+
+    rows = companies.load_config(settings.COMPANIES_YAML)
+    upxi = next(c for c in rows if c["ticker"] == "UPXI")
+    groups = etl.tag_groups(upxi["balance_sheet"]["debt_tags"])
+    assert ["ConvertibleNotesPayable", "ConvertibleLongTermNotesPayable"] in groups
+    assert ["ShortTermBorrowings"] in groups
+
+    cfg = yaml.safe_load(settings.COMPANIES_YAML.read_text())
+    next(c for c in cfg["companies"] if c["ticker"] == "UPXI")["balance_sheet"]["debt_tags"] = [
+        {"tag": "X"},
+        [],
+    ]
+    bad = tmp_path / "companies.yaml"
+    bad.write_text(yaml.safe_dump(cfg))
+    try:
+        companies.load_config(bad)
+    except ValueError as e:
+        assert "balance_sheet.debt_tags entries must be a tag or a list of alternative tags" in str(e)
+    else:
+        raise AssertionError("invalid debt_tags accepted")

@@ -261,6 +261,71 @@ def test_companyfacts_missing_tag_counts_as_zero():
     assert bs["xbrl_tags"].obj["ConvertibleDebtNoncurrent"] is None
 
 
+def _fact(end, val, filed, form="10-Q", accn="0001-26-1"):
+    return {"end": end, "val": val, "filed": filed, "form": form, "accn": accn}
+
+
+class RenamedTagCtx:
+    """UPXI: noncurrent convertible notes under one tag in the 10-K, another in the next 10-Q."""
+
+    entities: ClassVar = set()
+    by_cik: ClassVar = {
+        "0001775194": {
+            "ticker": "UPXI",
+            "balance_sheet": {
+                "taxonomy": "us-gaap",
+                "currency": "USD",
+                "debt_tags": [
+                    "ConvertibleNotesPayableCurrent",
+                    ["ConvertibleNotesPayable", "ConvertibleLongTermNotesPayable"],
+                    "ShortTermBorrowings",
+                ],
+                "preferred_tags": [],
+                "cash_tags": ["Cash"],
+                "ignore_tags": ["NotesPayableCurrent"],
+            },
+        }
+    }
+
+
+def test_companyfacts_reads_each_balance_sheet_from_its_first_filing():
+    k, q = ("2026-09-17", "10-K", "0001-26-10"), ("2026-11-10", "10-Q", "0001-26-11")
+    payload = {
+        "facts": {
+            "us-gaap": {
+                # June 30: the 10-K files the notes as ConvertibleLongTermNotesPayable; the 10-Q restates them under the other name
+                "ConvertibleLongTermNotesPayable": {"units": {"USD": [_fact("2026-06-30", 162.4e6, *k)]}},
+                "ConvertibleNotesPayable": {"units": {"USD": [_fact("2026-06-30", 162.4e6, *q), _fact("2026-09-30", 16.4e6, *q)]}},
+                "ConvertibleNotesPayableCurrent": {"units": {"USD": [_fact("2026-06-30", 0, *q), _fact("2026-09-30", 147.0e6, *q)]}},
+                "ShortTermBorrowings": {"units": {"USD": [_fact("2026-06-30", 57.3e6, *k), _fact("2026-06-30", 57.3e6, *q),
+                                                          _fact("2026-09-30", 57.3e6, *q)]}},
+                "Cash": {"units": {"USD": [_fact("2026-06-30", 5.8e6, *k), _fact("2026-09-30", 6.4e6, *q)]}},
+                # debt-like tags outside the config: one ignored on purpose, one not
+                "NotesPayableCurrent": {"units": {"USD": [_fact("2026-06-30", 3.7e6, *k)]}},
+                "LongTermDebtCurrent": {"units": {"USD": [_fact("2026-06-30", 19.5e6, *k)]}},
+            }
+        }
+    }  # fmt: skip
+    rows = etl.parse(
+        req("sec", "data.sec.gov/api/xbrl/companyfacts/CIK0001775194.json", payload), RenamedTagCtx
+    )
+    june, sept = rows["core.balance_sheet"]
+    # the 10-K is the row: not delayed to the 10-Q that first used the other tag for this date,
+    # and the two names of the same notes are not added together
+    assert june["filed_at"] == dt.date(2026, 9, 17) and june["source_url"].endswith("/000126" + "10/")
+    assert june["debt_total"] == 162.4e6 + 57.3e6 and june["debt_convertible"] == 162.4e6
+    assert june["xbrl_tags"].obj == {
+        "ConvertibleNotesPayableCurrent": None,
+        "ConvertibleLongTermNotesPayable": 162.4e6,
+        "ShortTermBorrowings": 57.3e6,
+        "Cash": 5.8e6,
+        "_other": {"LongTermDebtCurrent": 19.5e6},
+    }
+    assert sept["filed_at"] == dt.date(2026, 11, 10)
+    assert sept["debt_total"] == 147.0e6 + 16.4e6 + 57.3e6 and sept["debt_convertible"] == 147.0e6 + 16.4e6
+    assert "_other" not in sept["xbrl_tags"].obj
+
+
 def test_companyfacts_crypto_asset_facts_per_unit_and_first_filing():
     fact = lambda end, val, filed: {
         "end": end,
@@ -310,3 +375,75 @@ def test_defillama_series_drop_the_day_in_progress():
     tvl = [{"date": day(6), "tvl": 4.1e9}]
     rows = etl.parse(req("defillama", "api.llama.fi/v2/historicalChainTvl/Solana", tvl), Ctx)
     assert rows["core.chain_metrics_daily"][0]["metric"] == "tvl_usd"
+
+
+def test_announcement_dates_period_end_balances_at_the_report_that_gives_them():
+    d = dt.date
+    filings = {
+        "000149315226014261": ("10-K", d(2026, 3, 31)),
+        "000168316826001997": ("8-K", d(2026, 3, 19)),
+        "000149315225023381": ("10-Q", d(2025, 11, 14)),
+    }
+    events = [d(2025, 9, 2), d(2025, 12, 31), d(2026, 3, 19)]  # 8-K filing dates
+    units = [(d(2025, 12, 31), 2_173_204.0, d(2026, 2, 10))]  # 10-Q SOL count for the quarter end
+
+    # balance equals the 10-Q's count for that date: known at the filing, not at the unrelated 8-K
+    # that happened to be filed on the period end
+    assert etl.announcement(
+        d(2025, 12, 31), 2_173_204.0, "https://ir.example/q2-results", {}, events, units
+    ) == (
+        d(2026, 2, 10),
+        "periodic_report",
+    )
+    # quarter-end balance whose URL is a 10-K: the 10-K's filing date, not the fixed lag
+    url = "https://www.sec.gov/ix?doc=/Archives/edgar/data/0001737995/000149315226014261/form10-k.htm"
+    assert etl.announcement(d(2025, 12, 31), 2_077_799.0, url, filings, [], []) == (
+        d(2026, 3, 31),
+        "periodic_report",
+    )
+    # quarter-end balance citing an 8-K exhibit filed months later
+    url = "https://www.sec.gov/Archives/edgar/data/38264/000168316826001997/forward_ex9901.htm"
+    assert etl.announcement(d(2025, 12, 31), 6_962_501.0, url, filings, [], []) == (
+        d(2026, 3, 19),
+        "periodic_report",
+    )
+    # a real purchase announced by 8-K the same day keeps that date even if the URL cites a later 10-Q
+    url = "https://www.sec.gov/Archives/edgar/data/1737995/000149315225023381/form10-q.htm"
+    assert etl.announcement(d(2025, 9, 2), 1_997_796.0, url, filings, events, []) == (
+        d(2025, 9, 2),
+        "sec_filing",
+    )
+    assert etl.announcement(d(2025, 9, 2), 1_997_796.0, url, filings, [], []) == (
+        d(2025, 11, 14),
+        "sec_filing",
+    )
+    # mid-quarter purchase: first 8-K within 14 days, then the cited filing, then the fixed lag
+    assert etl.announcement(d(2026, 3, 17), 7_013_536.0, None, {}, events, []) == (
+        d(2026, 3, 19),
+        "sec_filing",
+    )
+    assert etl.announcement(d(2026, 5, 5), 1.0, None, {}, events, []) == (d(2026, 5, 19), "fixed_lag")
+    assert etl.is_quarter_end(d(2026, 6, 30)) and not etl.is_quarter_end(d(2026, 6, 29))
+    # a count first tagged a year later (a comparative in a later 10-Q) is not the report for that period
+    late = [(d(2025, 9, 30), 2_066_827.0, d(2026, 11, 10))]
+    assert etl.announcement(d(2025, 9, 30), 2_066_827.0, None, {}, [d(2025, 10, 2)], late) == (
+        d(2025, 10, 2),
+        "sec_filing",
+    )
+
+
+def test_companyfacts_skips_dates_that_are_not_balance_sheets():
+    # a note dated after the quarter end tags only a loan: no cash fact, so no balance-sheet row
+    payload = {
+        "facts": {
+            "us-gaap": {
+                "ConvertibleDebtNoncurrent": {"units": {"USD": [_fact("2026-09-30", 150e6, "2026-11-12"),
+                                                                _fact("2026-10-15", 30e6, "2026-11-12")]}},
+                "Cash": {"units": {"USD": [_fact("2026-09-30", 40e6, "2026-11-12")]}},
+            }
+        }
+    }  # fmt: skip
+    rows = etl.parse(req("sec", "data.sec.gov/api/xbrl/companyfacts/CIK0001805526.json", payload), Ctx)
+    assert [(str(r["as_of"]), r["debt_total"], r["cash"]) for r in rows["core.balance_sheet"]] == [
+        ("2026-09-30", 150e6, 40e6)
+    ]

@@ -37,6 +37,15 @@ def load_config(path: Path) -> list[dict[str, Any]]:
             errors.append(f"{who}: cohort must be one of {sorted(COHORTS)}")
         bs = c.get("balance_sheet") or {}
         errors += [f"{who}: balance_sheet missing {k}" for k in BALANCE_SHEET_KEYS if k not in bs]
+        for key in ("debt_tags", "preferred_tags", "cash_tags"):
+            for entry in bs.get(key) or []:
+                alts = entry if isinstance(entry, list) else [entry]
+                if not alts or not all(isinstance(t, str) and t for t in alts):
+                    errors.append(
+                        f"{who}: balance_sheet.{key} entries must be a tag or a list of alternative tags"
+                    )
+        if not isinstance(bs.get("ignore_tags", []), list):
+            errors.append(f"{who}: balance_sheet.ignore_tags must be a list")
         for m in c.get("manual_balance_sheet") or []:
             errors += [f"{who}: manual_balance_sheet entry missing {k}" for k in MANUAL_KEYS if k not in m]
             if m.get("item") not in MANUAL_ITEMS:
@@ -75,6 +84,10 @@ def upsert(conn: psycopg.Connection, companies: list[dict[str, Any]]) -> dict[st
     """Insert or update companies and their manual balance-sheet items in one transaction."""
     manual_rows = crypto_rows = 0
     with conn.transaction():
+        # The config is the full list of manual entries: one that was removed or relabeled must not
+        # stay behind and be added on top of its replacement. The next build restores available_at.
+        conn.execute("DELETE FROM core.manual_balance_sheet WHERE entered_by = %s", (ENTERED_BY,))
+        conn.execute("DELETE FROM core.crypto_asset_facts WHERE source = 'manual'")
         for c in companies:
             xstock = c.get("xstock") or {}
             lst = c.get("lst") or {}
