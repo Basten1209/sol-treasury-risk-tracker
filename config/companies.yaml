@@ -15,10 +15,17 @@
 #   announcement_forms  SEC forms matched to transaction dates for as-of (plan 5.6)
 #   balance_sheet  XBRL tags summed for EV = market cap + debt + preferred - cash.
 #                  Values are balance-sheet carrying amounts, not principal or
-#                  stated value. Standard taxonomies only: items under
-#                  company-specific tags go in manual_balance_sheet with a
-#                  source_url (loaded into core.manual_balance_sheet).
-#                  Digital assets are never cash.
+#                  stated value. An entry is one tag, or a list of alternative tags
+#                  for the same line when the company renamed it between filings
+#                  (in order of preference; the first one a filing reports is used).
+#                  Each balance sheet is read from the filing that first reported it.
+#                  Standard taxonomies only: items under company-specific tags go in
+#                  manual_balance_sheet with a source_url (loaded into
+#                  core.manual_balance_sheet); a manual item carries forward to later
+#                  balance sheets until a newer entry with the same label replaces it
+#                  (value 0 ends it). Digital assets are never cash.
+#                  ignore_tags: debt-like tags checked and left out on purpose, so the
+#                  build's debt_tags_complete check stops reporting them.
 #   lst.stake_pool Sanctum SPL stake pool account; read with
 #                  scripts/probe_lst_rpc.py (rate = total_lamports / pool_token_supply)
 #   crypto_xbrl    how to read SEC XBRL crypto-asset facts (docs/analysis-plan.md B):
@@ -87,7 +94,9 @@ companies:
     balance_sheet:
       taxonomy: us-gaap
       currency: USD
-      debt_tags: [ConvertibleDebtNoncurrent]  # carrying 121.00M (principal 126.05M)
+      # carrying 121.00M (principal 126.05M). The first convertible notes (42M, 10-Q 2025-03-31)
+      # were filed as ConvertibleNotesPayable before the tag changed.
+      debt_tags: [[ConvertibleDebtNoncurrent, ConvertibleNotesPayable]]
       # CHAD: Variable Rate Series C Perpetual Preferred (Nasdaq: CHAD), mezzanine
       # equity. Carrying 11.32M; stated value 1,581,250 sh x $10 = 15.81M (10-Q 2026-09-30)
       preferred_tags: [RedeemableNoncontrollingInterestEquityPreferredCarryingAmount]
@@ -121,7 +130,13 @@ companies:
     balance_sheet:
       taxonomy: us-gaap
       currency: USD
-      debt_tags: [ConvertibleNotesPayableCurrent, ConvertibleNotesPayable, ShortTermBorrowings]  # 146.98M + 16.42M + 57.30M
+      # 146.98M + 16.42M + 57.30M (10-Q 2026-09-30). The noncurrent convertible notes were filed as
+      # ConvertibleLongTermNotesPayable from the 2025-09-30 10-Q to the 2026-06-30 10-K (143M-181M)
+      # and as ConvertibleNotesPayable since; a nested list names alternatives for one line.
+      debt_tags:
+        - ConvertibleNotesPayableCurrent
+        - [ConvertibleNotesPayable, ConvertibleLongTermNotesPayable]
+        - ShortTermBorrowings
       preferred_tags: []   # PreferredStockValue is par value ($2), not liquidation value
       cash_tags: [CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents]
     manual_balance_sheet: []
@@ -199,7 +214,7 @@ companies:
     balance_sheet:
       taxonomy: us-gaap
       currency: USD
-      debt_tags: []
+      debt_tags: [ShortTermBorrowings]   # 7.63M (2025-09-30), 3.08M (2025-12-31), none since
       preferred_tags: []
       cash_tags: [CashAndCashEquivalentsAtCarryingValue]
     manual_balance_sheet: []
@@ -224,9 +239,10 @@ companies:
     balance_sheet:
       taxonomy: us-gaap
       currency: USD
-      debt_tags: [ConvertibleLongTermNotesPayable]
+      debt_tags: [[ConvertibleLongTermNotesPayable, ConvertibleNotesPayable]]   # 11.26M at 2025-06-30 under the second name
       preferred_tags: []
-      cash_tags: [CashAndCashEquivalentsAtCarryingValue]
+      # two filings (2025-09-30, 2026-03-31) give cash only under the restricted-cash total
+      cash_tags: [[CashAndCashEquivalentsAtCarryingValue, CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents]]
     manual_balance_sheet: []
     xstock: null
     lst: null

@@ -97,17 +97,21 @@ def cmd_ingest(args: argparse.Namespace) -> int:
                     print(f"[{g}] ERROR {type(e).__name__}: {e}", file=sys.stderr)
                 print(f"[{g}] {run.request_no - before} requests", flush=True)
         print(f"run {run.run_id}: {run.request_no} requests, {run.failed} failed")
+        etl_failed = 0
         if not args.no_etl:
-            _print_counts(etl.run_etl(conn, run.run_id))
-    return 0 if not run.failed and not run.errors else 1
+            counts = etl.run_etl(conn, run.run_id)
+            etl_failed = counts["failed"]
+            _print_counts(counts)
+    return 0 if not run.failed and not run.errors and not etl_failed else 1
 
 
 def cmd_etl(args: argparse.Namespace) -> int:
     from datrisk import etl
 
     with _connect() as conn:
-        _print_counts(etl.run_etl(conn, args.run_id))
-    return 0
+        counts = etl.run_etl(conn, args.run_id)
+    _print_counts(counts)
+    return 1 if counts["failed"] else 0
 
 
 def cmd_collect_spot(args: argparse.Namespace) -> int:
@@ -130,7 +134,8 @@ def cmd_build(args: argparse.Namespace) -> int:
         result = build.build(conn)
     print(f"build {result['build_id']}: {result['status']}", end="")
     if result["status"] == "published":
-        print(f", as of {result['as_of_session']}, rows {result['row_counts']}")
+        mart = {k: v for k, v in result["row_counts"].items() if k.startswith("mart.")}
+        print(f", as of {result['as_of_session']}, rows {mart}")
     else:
         print(f" ({result.get('error')})")
     for c in result.get("checks", []):

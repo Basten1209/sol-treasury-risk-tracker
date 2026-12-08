@@ -16,6 +16,7 @@ import base64
 import datetime as dt
 import re
 import struct
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -180,6 +181,7 @@ def parse_transactions(req: Request, m: re.Match, ctx: Context) -> Rows:
                 "source_url": url,
                 "announced_date": announced,
                 "announced_date_source": "source_url" if announced else None,
+                "first_seen_at": req.fetched_at,
                 "raw_id": req.raw_id,
             }
         )
@@ -311,6 +313,27 @@ CRYPTO_TAGS = (
 )
 
 
+# Balance-sheet line items that are debt or preferred-like claims. A fact under one of these that
+# the company's config neither sums nor ignores is kept on the row (xbrl_tags._other), and the
+# build's quality gate warns when it is material: companies rename tags between filings, and a tag
+# the config misses silently drops that claim from EV (UPXI's convertible notes, 2025-11 to 2026-11).
+CLAIM_TAGS = frozenset({
+    "ConvertibleNotesPayable", "ConvertibleNotesPayableCurrent", "ConvertibleLongTermNotesPayable",
+    "ConvertibleDebt", "ConvertibleDebtCurrent", "ConvertibleDebtNoncurrent", "ConvertibleSubordinatedDebt",
+    "LongTermDebt", "LongTermDebtCurrent", "LongTermDebtNoncurrent", "DebtCurrent",
+    "DebtLongtermAndShorttermCombinedAmount", "OtherLongTermDebt", "OtherLongTermDebtNoncurrent",
+    "NotesPayable", "NotesPayableCurrent", "LongTermNotesPayable", "OtherNotesPayable",
+    "NotesPayableRelatedPartiesClassifiedCurrent", "NotesPayableRelatedPartiesNoncurrent",
+    "ShortTermBorrowings", "LoansPayable", "LoansPayableCurrent", "LongTermLoansPayable",
+    "LineOfCredit", "LinesOfCreditCurrent", "LongTermLineOfCredit",
+    "SecuredDebt", "SecuredDebtCurrent", "SecuredLongTermDebt",
+    "UnsecuredDebt", "UnsecuredDebtCurrent", "UnsecuredLongTermDebt", "SeniorNotes", "SeniorLongTermNotes",
+    "TemporaryEquityCarryingAmountAttributableToParent",
+    "TemporaryEquityCarryingAmountIncludingPortionAttributableToNoncontrollingInterests",
+    "RedeemableNoncontrollingInterestEquityPreferredCarryingAmount",
+})  # fmt: skip
+
+
 def _first_reports(units: dict[str, list[dict]], unit: str) -> dict[str, dict]:
     """Per balance-sheet date, the fact from the earliest filing that reported it."""
     out: dict[str, dict] = {}
@@ -321,6 +344,12 @@ def _first_reports(units: dict[str, list[dict]], unit: str) -> dict[str, dict]:
         if cur is None or f["filed"] < cur["filed"]:
             out[f["end"]] = f
     return out
+
+
+def tag_groups(tags: list) -> list[list[str]]:
+    """A config entry is one XBRL tag, or a list of alternative tags for the same line item in
+    order of preference: the first one the filing reports is used, never their sum."""
+    return [[t] if isinstance(t, str) else list(t) for t in tags]
 
 
 def _filing_url(cik: str, accn: str) -> str:
@@ -335,36 +364,67 @@ def parse_companyfacts(req: Request, m: re.Match, ctx: Context) -> Rows:
     facts = req.payload.get("facts") or {}
     bs = cfg["balance_sheet"]
     ns = facts.get(bs["taxonomy"]) or {}
-    groups = {"debt": bs["debt_tags"], "preferred": bs["preferred_tags"], "cash": bs["cash_tags"]}
-    per_tag = {
-        tag: _first_reports((ns.get(tag) or {}).get("units") or {}, bs["currency"])
-        for tags in groups.values()
-        for tag in tags
+    groups = {k: tag_groups(bs[f"{k}_tags"]) for k in ("debt", "preferred", "cash")}
+    configured = {t for gs in groups.values() for g in gs for t in g}
+
+    def reports(tag: str) -> dict[str, dict]:
+        return _first_reports((ns.get(tag) or {}).get("units") or {}, bs["currency"])
+
+    per_tag = {tag: reports(tag) for tag in configured}
+    others = {
+        tag: reports(tag) for tag in CLAIM_TAGS - configured - set(bs.get("ignore_tags") or []) if tag in ns
     }
     ends = sorted(set().union(*per_tag.values())) if per_tag else []
     bs_rows = []
     for end in ends:
-        used = {tag: per_tag[tag].get(end) for tag in per_tag}
+        # The row is the balance sheet as first filed: the earliest report of any configured tag for
+        # this date, and only the facts in that filing. A later filing that restates the date under
+        # another tag (as a prior-period comparative) neither changes the row nor delays it.
+        found = [f for tag in configured if (f := per_tag[tag].get(end))]
+        first = min(found, key=lambda f: f["filed"])
+        tags_json: dict[str, Any] = {}
 
-        def total(tags: list[str], used: dict = used) -> float:
-            # A tag with no fact for this date counts as 0 (the instrument did not exist yet,
+        def value(
+            group: list[str], first: dict = first, end: str = end, tags_json: dict = tags_json
+        ) -> float:
+            # A line with no fact in that filing counts as 0 (the instrument did not exist yet,
             # e.g. DFDV before its 2025 convertible notes); xbrl_tags keeps the null visible.
-            return sum(used[t]["val"] for t in tags if used[t])
+            hits = {t: f["val"] for t in group if (f := per_tag[t].get(end)) and f["filed"] == first["filed"]}
+            if not hits:
+                tags_json[group[0]] = None
+                return 0.0
+            tag = next(iter(hits))  # alternatives are listed in order of preference
+            tags_json[tag] = hits[tag]
+            return hits[tag]
 
-        latest = max((f for f in used.values() if f), key=lambda f: f["filed"])
+        debt = [(g, value(g)) for g in groups["debt"]]
+        preferred = sum(value(g) for g in groups["preferred"])
+        cash = sum(value(g) for g in groups["cash"])
+        if groups["cash"] and not any(tags_json.get(t) is not None for g in groups["cash"] for t in g):
+            # A balance sheet always reports cash. A date with debt facts and no cash fact is not a
+            # balance-sheet date (a subsequent event disclosed in a note): it must not become the
+            # latest balance sheet with cash counted as 0.
+            continue
+        other = {
+            tag: f["val"]
+            for tag, rep in sorted(others.items())
+            if (f := rep.get(end)) and f["filed"] == first["filed"] and f["val"]
+        }
+        if other:
+            tags_json["_other"] = other
         bs_rows.append(
             {
                 "ticker": cfg["ticker"],
                 "as_of": dt.date.fromisoformat(end),
                 "source": "sec",
                 "currency": bs["currency"],
-                "debt_total": total(groups["debt"]),
-                "debt_convertible": total([t for t in groups["debt"] if "Convertible" in t]),
-                "preferred": total(groups["preferred"]),
-                "cash": total(groups["cash"]),
-                "xbrl_tags": Jsonb({t: (f["val"] if f else None) for t, f in used.items()}),
-                "filed_at": dt.date.fromisoformat(latest["filed"]),
-                "source_url": _filing_url(cik, latest["accn"]),
+                "debt_total": sum(v for _, v in debt),
+                "debt_convertible": sum(v for g, v in debt if any("Convertible" in t for t in g)),
+                "preferred": preferred,
+                "cash": cash,
+                "xbrl_tags": Jsonb(tags_json),
+                "filed_at": dt.date.fromisoformat(first["filed"]),
+                "source_url": _filing_url(cik, first["accn"]),
                 "raw_id": req.raw_id,
             }
         )
@@ -647,6 +707,8 @@ CUSTOM_SET = {
             "CASE WHEN EXCLUDED.announced_date IS NOT NULL THEN EXCLUDED.announced_date_source "
             "ELSE t.announced_date_source END"
         ),
+        # the earliest fetch that returned the row, whatever order payloads are replayed in
+        "first_seen_at": "LEAST(t.first_seen_at, EXCLUDED.first_seen_at)",
     }
 }
 
@@ -675,12 +737,40 @@ def upsert(conn: psycopg.Connection, table: str, rows: list[dict[str, Any]]) -> 
     return len(rows)
 
 
+# Tables a companyfacts payload fully determines for one company: (table, key columns besides ticker).
+SEC_OWNED = {
+    "core.balance_sheet": ("as_of",),
+    "core.shares_outstanding": ("as_of",),
+    "core.crypto_asset_facts": ("tag", "unit", "period_end"),
+}
+
+
+def prune_sec_rows(conn: psycopg.Connection, table: str, rows: list[dict[str, Any]]) -> None:
+    """Delete the SEC rows of the payload's company that the payload no longer yields. companyfacts
+    is the company's whole filing history, so a row missing from the parse is one a filing withdrew
+    or the parser stopped producing (a date that is not a balance sheet); an upsert alone would
+    leave it behind for good."""
+    if not rows:
+        return
+    keys = SEC_OWNED[table]
+    keep = [tuple(r[k] for k in keys) for r in rows]
+    placeholders = ", ".join(["(" + ", ".join(["%s"] * len(keys)) + ")"] * len(keep))
+    conn.execute(
+        f"DELETE FROM {table} WHERE ticker = %s AND source = 'sec' AND ({', '.join(keys)}) NOT IN ({placeholders})",
+        (rows[0]["ticker"], *[v for k in keep for v in k]),
+    )
+
+
 def apply_request(conn: psycopg.Connection, req: Request, ctx: Context) -> dict[str, int] | None:
     rows = parse(req, ctx)
     if rows is None:
         return None
     with conn.transaction():
-        return {table: upsert(conn, table, rs) for table, rs in rows.items()}
+        counts = {table: upsert(conn, table, rs) for table, rs in rows.items()}
+        if "companyfacts" in req.endpoint:
+            for table in SEC_OWNED:
+                prune_sec_rows(conn, table, rows.get(table) or [])
+        return counts
 
 
 # ------------------------------------------------------------- post steps
@@ -706,34 +796,87 @@ def derive_unattributed(conn: psycopg.Connection) -> int:
     return cur.rowcount
 
 
+ACCESSION = re.compile(r"/(\d{18})/")
+MAX_REPORT_LAG_DAYS = 120  # a 10-K is due within 90 days of the year end, 105 with an extension
+
+
+def is_quarter_end(day: dt.date) -> bool:
+    return day.month in (3, 6, 9, 12) and (day + dt.timedelta(days=1)).day == 1
+
+
+def announcement(
+    tx_date: dt.date,
+    balance: float,
+    url: str | None,
+    filings: dict[str, tuple[str, dt.date]],
+    event_dates: list[dt.date],
+    unit_reports: list[tuple[dt.date, float, dt.date]],
+) -> tuple[dt.date, str]:
+    """When the market could know a transaction that has no date in its source URL (plan 5.6).
+
+    filings: accession number (18 digits) -> (form, filing date); event_dates: sorted filing dates
+    of the company's announcement forms (8-K/6-K); unit_reports: (period end, SOL count, filing date)
+    from 10-Q/10-K XBRL. Most specific rule first:
+
+    1. periodic_report: the "transaction" is the balance a report gives for a quarter end. Either
+       its balance equals the SOL count a 10-Q/10-K gives for that date, or it is dated at a quarter
+       end and its URL is an SEC filing. Known when that document was filed, not at the period end.
+    2. sec_filing: the first 8-K/6-K filed within 14 days of the transaction (a purchase announced at
+       the time, even when the URL cites a later 10-Q); failing that, the SEC filing its URL names.
+    3. fixed_lag: the transaction date plus 10 weekdays.
+    """
+    acc = ACCESSION.search(url or "")
+    cited = filings.get(acc.group(1)) if acc else None
+    periodic = [
+        filed
+        for end, units, filed in unit_reports
+        # the report for that period, not a comparative in a filing a year later
+        if balance
+        and end == tx_date
+        and abs(units / balance - 1) < 1e-4
+        and (filed - end).days <= MAX_REPORT_LAG_DAYS
+    ]
+    if cited and cited[1] >= tx_date and is_quarter_end(tx_date):
+        periodic.append(cited[1])
+    if periodic:
+        return min(periodic), "periodic_report"
+    window = tx_date + dt.timedelta(days=ANNOUNCE_WINDOW_DAYS)
+    hit = next((d for d in event_dates if tx_date <= d <= window), None)
+    if hit:
+        return hit, "sec_filing"
+    if cited and cited[1] >= tx_date:
+        return cited[1], "sec_filing"
+    return add_weekdays(tx_date, FIXED_LAG_WEEKDAYS), "fixed_lag"
+
+
 def derive_announcements(conn: psycopg.Connection) -> dict[str, int]:
-    """Announcement dates for transactions without one from source_url (plan 5.6):
-    the first 8-K/6-K filed within 14 days of the transaction, else a fixed lag."""
+    """Announcement dates for transactions without one from source_url: see `announcement`."""
     rows = conn.execute(
         """
-        SELECT t.entity_id, t.coin_id, t.tx_date, t.holding_balance, c.cik,
-               c.config->'announcement_forms', t.announced_date, t.announced_date_source
+        SELECT t.entity_id, t.coin_id, t.tx_date, t.holding_balance, c.cik, c.ticker,
+               c.config->'announcement_forms', t.announced_date, t.announced_date_source, t.source_url
         FROM core.treasury_transactions t JOIN core.companies c USING (entity_id)
-        WHERE t.announced_date_source IS NULL OR t.announced_date_source IN ('sec_filing', 'fixed_lag')
+        WHERE t.announced_date_source IS NULL
+           OR t.announced_date_source IN ('sec_filing', 'periodic_report', 'fixed_lag')
         """
     ).fetchall()
-    filings: dict[tuple[str, tuple[str, ...]], list[dt.date]] = {}
-    counts = {"sec_filing": 0, "fixed_lag": 0}
+    units: dict[str, list[tuple[dt.date, float, dt.date]]] = {}
+    for ticker, end, value, filed in conn.execute(
+        """SELECT ticker, period_end, value, filed_at FROM core.crypto_asset_facts
+           WHERE source = 'sec' AND tag = 'CryptoAssetNumberOfUnits' AND unit !~* '(usd|usdc|usdt)'"""
+    ).fetchall():
+        units.setdefault(ticker, []).append((end, float(value), filed))
+    filings: dict[str, dict[str, tuple[str, dt.date]]] = {}
+    counts = {"periodic_report": 0, "sec_filing": 0, "fixed_lag": 0}
     with conn.transaction():
-        for eid, coin, tx_date, balance, cik, forms, old_date, old_source in rows:
+        for eid, coin, tx_date, balance, cik, ticker, forms, old_date, old_source, url in rows:
             forms = tuple(forms or ["8-K"])
-            key = (cik, forms)
-            if key not in filings:
-                filings[key] = _filing_dates(conn, cik, forms) if cik else []
-            hit = next(
-                (
-                    d
-                    for d in filings[key]
-                    if tx_date <= d <= tx_date + dt.timedelta(days=ANNOUNCE_WINDOW_DAYS)
-                ),
-                None,
+            if cik not in filings:
+                filings[cik] = _filings(conn, cik) if cik else {}
+            events = sorted(
+                d for f, d in filings[cik].values() if f in forms or f.removesuffix("/A") in forms
             )
-            new = (hit, "sec_filing") if hit else (add_weekdays(tx_date, FIXED_LAG_WEEKDAYS), "fixed_lag")
+            new = announcement(tx_date, float(balance), url, filings[cik], events, units.get(ticker, []))
             counts[new[1]] += 1
             if (old_date, old_source) != new:
                 conn.execute(
@@ -744,20 +887,22 @@ def derive_announcements(conn: psycopg.Connection) -> dict[str, int]:
     return counts
 
 
-def _filing_dates(conn: psycopg.Connection, cik: str, forms: tuple[str, ...]) -> list[dt.date]:
+def _filings(conn: psycopg.Connection, cik: str) -> dict[str, tuple[str, dt.date]]:
+    """Accession number without dashes -> (form, filing date), from the latest submissions payload."""
     row = conn.execute(
         """SELECT payload FROM raw.responses WHERE source = 'sec' AND endpoint = %s
            ORDER BY last_fetched_at DESC LIMIT 1""",
         (f"data.sec.gov/submissions/CIK{cik}.json",),
     ).fetchone()
     if not row:
-        return []
+        return {}
     recent = row[0].get("filings", {}).get("recent", {})
-    return sorted(
-        dt.date.fromisoformat(d)
-        for f, d in zip(recent.get("form", []), recent.get("filingDate", []), strict=False)
-        if f in forms or f.removesuffix("/A") in forms
-    )
+    forms, dates = recent.get("form", []), recent.get("filingDate", [])
+    accns = recent.get("accessionNumber") or [f"#{i}" for i in range(len(forms))]
+    return {
+        a.replace("-", ""): (f, dt.date.fromisoformat(d))
+        for a, f, d in zip(accns, forms, dates, strict=False)
+    }
 
 
 # -------------------------------------------------------------------- driver
@@ -773,14 +918,23 @@ def run_etl(conn: psycopg.Connection, run_id: Any = None) -> dict[str, int]:
             ORDER BY r.fetched_at, r.run_id, r.request_no""",
         (run_id,) if run_id else (),
     ).fetchall()
-    totals: dict[str, int] = {"requests": len(requests), "raw_only": 0}
+    totals: dict[str, int] = {"requests": len(requests), "raw_only": 0, "failed": 0}
     payloads: dict[str, Any] = {}
     for source, endpoint, params, fetched_at, rid in requests:
         if rid not in payloads:
             payloads = {
                 rid: conn.execute("SELECT payload FROM raw.responses WHERE raw_id = %s", (rid,)).fetchone()[0]
             }
-        counts = apply_request(conn, Request(source, endpoint, params, payloads[rid], fetched_at, rid), ctx)
+        try:
+            counts = apply_request(
+                conn, Request(source, endpoint, params, payloads[rid], fetched_at, rid), ctx
+            )
+        except Exception as e:  # noqa: BLE001 - any payload in an unexpected shape, whatever it raises
+            # one payload in an unexpected shape must not keep the rest of the run out of core:
+            # the request rolls back on its own (apply_request) and the caller reports the count
+            totals["failed"] += 1
+            print(f"[etl] {source} {endpoint}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
+            continue
         if counts is None:
             totals["raw_only"] += 1
             continue

@@ -16,12 +16,68 @@ WITH eq AS (
            exp(sum(ln(split_ratio)) OVER (PARTITION BY ticker ORDER BY session_date)) AS split_index
     FROM core.equity_prices_daily
 ),
+-- Share counts with the time each one is first believed. Yahoo's history has one-day errors (UPXI
+-- 37.9M -> 95.5M -> 45.2M in June 2025), so a Yahoo count that jumps by more than 1.5x from the
+-- one before is held for up to three days: if another observation arrives in that time it decides
+-- (within 1.2x: believed from then; otherwise never), and if none does the count is believed once
+-- the three days are up. The decision uses only what was known by then, so a rebuild cannot change
+-- it. A real change costs at most three days; a blip in a daily series never shows. SEC
+-- cover-page and manual counts are taken as filed.
+share_obs AS (
+    SELECT o.ticker, o.source, o.as_of, o.shares, o.available_at,
+           CASE WHEN o.source <> 'yfinance' OR o.prev IS NULL OR abs(ln(o.shares / o.prev)) <= ln(1.5)
+                    THEN o.available_at
+                WHEN o.nxt_available_at IS NULL OR o.nxt_available_at > o.available_at + interval '3 days'
+                    THEN o.available_at + interval '3 days'
+                WHEN abs(ln(o.nxt / o.shares)) <= ln(1.2) THEN greatest(o.available_at, o.nxt_available_at)
+           END AS usable_at
+    FROM (
+        SELECT so.*,
+               lag(so.shares) OVER w AS prev,
+               lead(so.shares) OVER w AS nxt,
+               lead(so.available_at) OVER w AS nxt_available_at
+        FROM core.shares_outstanding so
+        WHERE so.shares > 0
+        WINDOW w AS (PARTITION BY so.ticker, so.source ORDER BY so.as_of)
+    ) o
+    UNION ALL
+    SELECT ticker, 'manual', as_of, shares, available_at, available_at FROM core.manual_shares
+),
+-- The session the table ends on. A bar counts only if it was fetched after its session closed (an
+-- intraday price is not a close). The table ends on the latest session that has a bar for every
+-- core company still reporting, i.e. with a bar in the two most recent sessions: one company's
+-- bar arriving ahead of the others does not publish a session the rest cannot fill, and a company
+-- whose bars stop for good holds the table back for one session, not forever.
+core_bars AS (
+    SELECT p.ticker, p.session_date
+    FROM core.equity_prices_daily p
+    JOIN core.companies pc USING (ticker)
+    JOIN mart.sessions ps USING (session_date)
+    WHERE pc.cohort = 'core' AND p.close IS NOT NULL AND ps.close_utc <= now() AND p.fetched_at >= ps.close_utc
+),
+reporting AS (
+    SELECT DISTINCT ticker FROM core_bars
+    WHERE session_date IN (SELECT DISTINCT session_date FROM core_bars ORDER BY session_date DESC LIMIT 2)
+),
+asof_cap AS (
+    SELECT coalesce(
+        (SELECT max(d) FROM (
+             SELECT b.session_date AS d FROM core_bars b JOIN reporting USING (ticker)
+             GROUP BY b.session_date
+             HAVING count(*) = (SELECT count(*) FROM reporting)
+         ) complete),
+        -- no core company has a usable bar (a fresh database): whatever has closed
+        (SELECT max(p.session_date) FROM core.equity_prices_daily p
+         JOIN mart.sessions ps USING (session_date)
+         WHERE ps.close_utc <= now() AND p.fetched_at >= ps.close_utc)
+    ) AS session_date
+),
 base AS (
     SELECT c.entity_id, c.ticker, s.session_date, s.close_utc, e.close, e.split_ratio
     FROM core.companies c
     JOIN mart.sessions s
       ON s.session_date >= c.pivot_date
-     AND s.session_date <= (SELECT max(session_date) FROM core.equity_prices_daily)
+     AND s.session_date <= (SELECT session_date FROM asof_cap)
     LEFT JOIN eq e ON e.ticker = c.ticker AND e.session_date = s.session_date
 ),
 asof AS (
@@ -34,6 +90,7 @@ asof AS (
            sh.shares AS shares_reported,
            sh.source AS shares_source,
            sh.as_of AS shares_as_of,
+           held.shares AS shares_held_back,
            coalesce(si_now.split_index, 1) AS split_index_now,
            coalesce(si_then.split_index, 1) AS split_index_then,
            coalesce(hs.holding_balance, 0) AS holdings_at_shares_asof,
@@ -44,12 +101,14 @@ asof AS (
            -- cash already spent on SOL after the balance-sheet date would otherwise count twice
            -- (subtracted as cash, added again as SOL); sales add their proceeds back
            greatest(bs.cash + coalesce(mb.cash, 0) - coalesce(sp.spent, 0), 0) AS cash,
+           bs.cash + coalesce(mb.cash, 0) AS cash_reported,
            coalesce(sp.spent, 0) AS spent_after_bs,
            cost.avg_cost,
            cost.source AS cost_source,
            cost.as_of AS cost_as_of,
            cost.coverage AS cost_coverage,
            bs.missing_tags AS bs_missing_tags,
+           mb.manual_from,
            snap.cg_m_nav
     FROM base b
     -- SOL at the US close: the latest aggregated price at or before the close, at most 1 hour old (plan 5.5)
@@ -71,7 +130,8 @@ asof AS (
             FROM mart.crypto_quarters q
             WHERE q.ticker = b.ticker AND q.units_source = 'xbrl' AND q.available_at <= b.close_utc
         ) x
-        ORDER BY x.as_of DESC, x.prio, x.available_at DESC LIMIT 1
+        -- two purchases on one day: the larger balance is the later one (same rule as hs below)
+        ORDER BY x.as_of DESC, x.prio, x.available_at DESC, x.holding_balance DESC LIMIT 1
     ) h ON true
     LEFT JOIN LATERAL (
         SELECT q.locked_share FROM mart.crypto_quarters q
@@ -80,16 +140,19 @@ asof AS (
     ) lk ON true
     -- shares: the most recent count from any source; manual > SEC > yfinance on the same date
     LEFT JOIN LATERAL (
-        SELECT shares, source, as_of FROM (
-            SELECT shares, source, as_of, available_at FROM core.shares_outstanding WHERE ticker = b.ticker
-            UNION ALL
-            SELECT shares, 'manual', as_of, available_at FROM core.manual_shares WHERE ticker = b.ticker
-        ) s
-        WHERE s.available_at <= b.close_utc
+        SELECT s.shares, s.source, s.as_of FROM share_obs s
+        WHERE s.ticker = b.ticker AND s.usable_at <= b.close_utc
         ORDER BY s.as_of DESC,
                  CASE s.source WHEN 'manual' THEN 0 WHEN 'sec' THEN 1 WHEN 'yfinance' THEN 2 ELSE 3 END
         LIMIT 1
     ) sh ON true
+    -- a newer count that is known but still held back as an unconfirmed jump
+    LEFT JOIN LATERAL (
+        SELECT s.shares FROM share_obs s
+        WHERE s.ticker = b.ticker AND s.available_at <= b.close_utc AND s.as_of > sh.as_of
+          AND (s.usable_at IS NULL OR s.usable_at > b.close_utc)
+        ORDER BY s.as_of DESC LIMIT 1
+    ) held ON true
     -- holdings on the date the share count refers to: a much larger balance now means the
     -- count predates a capital raise (e.g. a PIPE that closed between filings)
     LEFT JOIN LATERAL (
@@ -121,12 +184,21 @@ asof AS (
         WHERE t.entity_id = b.entity_id AND t.coin_id = 'solana' AND t.tx_date > bs.as_of
           AND t.available_at <= b.close_utc
     ) sp ON true
+    -- manual items (company-specific XBRL tags): the latest entry per label on or before the
+    -- balance-sheet date. An item carries forward to later balance sheets until a newer entry
+    -- replaces it (value 0 ends it); matching the date exactly would drop it from EV the day the
+    -- next 10-Q arrives. manual_from marks rows that rest on a carried-forward entry.
     LEFT JOIN LATERAL (
         SELECT sum(value) FILTER (WHERE item = 'debt') AS debt,
                sum(value) FILTER (WHERE item = 'preferred') AS preferred,
-               sum(value) FILTER (WHERE item = 'cash') AS cash
-        FROM core.manual_balance_sheet m
-        WHERE m.ticker = b.ticker AND m.as_of = bs.as_of AND m.available_at <= b.close_utc
+               sum(value) FILTER (WHERE item = 'cash') AS cash,
+               min(as_of) FILTER (WHERE value <> 0) AS manual_from
+        FROM (
+            SELECT DISTINCT ON (m.item, m.label) m.item, m.value, m.as_of
+            FROM core.manual_balance_sheet m
+            WHERE m.ticker = b.ticker AND m.as_of <= bs.as_of AND m.available_at <= b.close_utc
+            ORDER BY m.item, m.label, m.as_of DESC
+        ) latest
     ) mb ON true
     -- average cost per SOL: manual > latest usable 10-Q/10-K cost basis (mart.crypto_quarters)
     -- rolled forward with later priced purchases > CoinGecko entity figure > weighted average of
@@ -207,9 +279,13 @@ ret AS (
               / NULLIF(lag(v.close) OVER (PARTITION BY v.entity_id ORDER BY v.session_date), 0))::float8 AS r_px,
            ln(NULLIF(v.sol_usclose, 0)
               / NULLIF(lag(v.sol_usclose) OVER (PARTITION BY v.entity_id ORDER BY v.session_date), 0))::float8 AS r_sol,
-           lag(v.shares, 63) OVER (PARTITION BY v.entity_id ORDER BY v.session_date) AS shares_63,
+           -- 63 sessions ago, restated on today's share basis: without this a split in between
+           -- would read as issuance (a 7-for-1 split as ln 7 of dilution for 63 sessions)
+           lag(v.shares / v.split_index_now, 63) OVER (PARTITION BY v.entity_id ORDER BY v.session_date)
+               * v.split_index_now AS shares_63,
            lag(v.holdings, 63) OVER (PARTITION BY v.entity_id ORDER BY v.session_date) AS holdings_63,
-           lag(v.sps, 63) OVER (PARTITION BY v.entity_id ORDER BY v.session_date) AS sps_63
+           lag(v.sps * v.split_index_now, 63) OVER (PARTITION BY v.entity_id ORDER BY v.session_date)
+               / v.split_index_now AS sps_63
     FROM val2 v
 ),
 win AS (
@@ -272,11 +348,17 @@ SELECT
         'holdings_age_days', session_date - holdings_as_of,
         'cost_coverage', CASE WHEN cost_coverage < 1 THEN round(cost_coverage, 2) END,
         'bs_missing_tags', bs_missing_tags,
+        'manual_carried_from', CASE WHEN manual_from < bs_as_of THEN manual_from END,
         'mnav_out_of_range', CASE WHEN mnav_raw NOT BETWEEN 0.05 AND 20 THEN round(mnav_raw, 3) END,
         'ev_nonpositive', CASE WHEN bs_usable AND ev <= 0 THEN true END,
         'shares_predate_raise', CASE WHEN shares_stale THEN true END,
         'share_count_implausible', CASE WHEN share_count_implausible THEN true END,
         'cash_spent_on_sol', CASE WHEN spent_after_bs <> 0 THEN round(spent_after_bs) END,
+        -- more SOL bought since the balance sheet than it had cash: paid for with shares or debt
+        -- that no filing shows yet, so net debt may be understated until the next one
+        'sol_bought_beyond_cash', CASE WHEN bs_currency = 'USD' AND spent_after_bs > cash_reported
+                                       THEN round(spent_after_bs - cash_reported) END,
+        'shares_jump_pending', round(shares_held_back),
         'cg_m_nav', cg_m_nav
     )),
     holdings_source,

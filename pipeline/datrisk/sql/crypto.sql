@@ -13,7 +13,11 @@ INSERT INTO mart.crypto_quarters (
 WITH f AS (
     SELECT x.*,
            row_number() OVER (PARTITION BY x.ticker, x.period_end, x.tag, x.unit
-                              ORDER BY (x.source = 'manual') DESC, x.filed_at) AS rn
+                              ORDER BY (x.source = 'manual') DESC, x.filed_at) AS rn,
+           -- the document that first reported this quarter end, filing or hand entry: a later
+           -- filing that tags one more fact for the same date (a prior-period comparative) must
+           -- not hold the quarter back
+           min(x.filed_at) OVER (PARTITION BY x.ticker, x.period_end) AS first_filed
     FROM core.crypto_asset_facts x
     WHERE x.available_at IS NOT NULL
 ),
@@ -39,7 +43,7 @@ p AS (
            max(f.filed_at) AS filed_at,
            (array_agg(f.source_url ORDER BY f.filed_at DESC))[1] AS source_url
     FROM f JOIN cfg USING (ticker)
-    WHERE f.rn = 1
+    WHERE f.rn = 1 AND (f.source = 'manual' OR f.filed_at = f.first_filed)
     GROUP BY f.ticker, f.period_end
 ),
 q AS (
