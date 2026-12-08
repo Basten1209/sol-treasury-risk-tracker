@@ -1,9 +1,13 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { NoData } from "@/components/no-data";
-import { TimeChart } from "@/components/time-chart";
+import { LineChart } from "@/components/chart";
+import { ScatterPlot } from "@/components/static-charts";
 import { Card, Stat } from "@/components/ui";
 import { getOnchain } from "@/lib/data";
 import { pct, usd, usdCompact } from "@/lib/format";
+
+export const metadata: Metadata = { title: "Onchain" };
 
 const lg = (v: number | null | undefined, digits = 1) => (v == null ? "–" : pct(Math.exp(v) - 1, digits));
 
@@ -28,7 +32,7 @@ export default async function OnchainPage() {
   return (
     <div className="space-y-6">
       <section className="space-y-2">
-        <h1 className="text-2xl font-semibold tracking-tight">Onchain: Solana</h1>
+        <h1 className="text-[26px] font-semibold leading-tight tracking-tight">Onchain: Solana</h1>
         <p className="max-w-3xl text-sm text-muted">
           Treasury companies also live on Solana. DFDVx is a tokenized DFDV share that trades around the clock on Solana DEXes,
           so it prices the stock while Nasdaq is closed. dfdvSOL and fwdSOL are liquid staking tokens issued with DeFi
@@ -44,20 +48,21 @@ export default async function OnchainPage() {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <Card title="DFDVx (Solana) vs DFDV (Nasdaq)" subtitle="Daily close of the largest DFDVx/SOL pool against the Nasdaq close">
-          <TimeChart
+        <Card title="DFDVx (Solana) vs DFDV (Nasdaq)" subtitle="Daily close of the largest DFDVx/SOL pool against the Nasdaq close (log scale)">
+          <LineChart
             format="usd"
-            lines={[
+            log
+            series={[
               { name: "DFDV on Nasdaq", color: "--foreground", points: xstock.equity },
-              { name: "DFDVx onchain", color: "--accent", points: xstock.daily },
+              { name: "DFDVx onchain", color: "--accent", points: xstock.daily, width: 1.5 },
             ]}
           />
         </Card>
         <Card title="DFDVx, hourly (30 days)" subtitle="Trades on weekends and overnight; gaps are hours with no trade. Pool liquidity is thin, so single trades move it.">
-          <TimeChart intraday format="usd" lines={[{ name: "DFDVx hourly close", color: "--accent", points: xstock.hourly }]} />
+          <LineChart intraday format="usd" series={[{ name: "DFDVx hourly close", color: "--accent", points: xstock.hourly, width: 1.5 }]} />
         </Card>
         <Card title="SOL/USDC, 1-minute (last 24 hours)" subtitle="Orca pool candles, the minute-level SOL price used instead of an always-on collector">
-          <TimeChart intraday format="usd" lines={[{ name: "SOL (DEX)", color: "--accent-2", points: solMinute }]} />
+          <LineChart intraday format="usd" series={[{ name: "SOL (DEX)", color: "--accent-2", points: solMinute, width: 1.5 }]} />
         </Card>
         <Card title="Treasury liquid staking tokens" subtitle="total_lamports ÷ pool_token_supply from each stake pool account">
           <table className="w-full text-sm">
@@ -115,7 +120,7 @@ export default async function OnchainPage() {
           ).map(([k, label, format]) => (
             <div key={k}>
               <div className="mb-1 text-xs text-muted">{label}</div>
-              <TimeChart format={format} height={160} lines={[{ name: label, color: "--accent-2", points: activity[k] ?? [] }]} />
+              <LineChart format={format} height={150} series={[{ name: label, color: "--accent-2", points: activity[k] ?? [], width: 1.5 }]} />
             </div>
           ))}
         </div>
@@ -161,6 +166,35 @@ export default async function OnchainPage() {
                 "Not enough earlier closures to fit the model yet."
               )}
             </div>
+          </div>
+        )}
+        {done.length >= 8 && (
+          <div className="mb-5 grid gap-x-6 gap-y-4 md:grid-cols-2">
+            <figure>
+              <ScatterPlot
+                diagonal
+                points={done.map((w) => ({ x: w.beta * w.sol_move, y: w.actual_gap as number, label: `${w.last_session} → ${w.next_session}` }))}
+                xLabel="β × SOL's move while Nasdaq was closed"
+                yLabel="DFDV opening gap"
+              />
+              <figcaption className="mt-1 text-xs text-muted">
+                SOL explains the gap: the points follow the diagonal. Each dot is one closure.
+              </figcaption>
+            </figure>
+            <figure>
+              <ScatterPlot
+                points={done.map((w) => ({
+                  x: w.dfdvx_move - w.beta * w.sol_move,
+                  y: (w.actual_gap as number) - w.beta * w.sol_move,
+                  label: `${w.last_session} → ${w.next_session}`,
+                }))}
+                xLabel="DFDVx's move beyond β × SOL"
+                yLabel="gap beyond β × SOL"
+              />
+              <figcaption className="mt-1 text-xs text-muted">
+                What DFDVx adds: if the token knew more than SOL, these points would slope up. They do not, at this sample size.
+              </figcaption>
+            </figure>
           </div>
         )}
         {ws && ws.closures > 0 && (

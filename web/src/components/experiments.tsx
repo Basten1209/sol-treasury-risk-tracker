@@ -153,6 +153,8 @@ function DatTable({ arms }: { arms: DatArm[] }) {
   );
 }
 
+const signedCi = (d?: number | null, lo?: number | null, hi?: number | null) => `${signed(d)} [${signed(lo)}, ${signed(hi)}]`;
+
 function Findings({ sol, dat }: Experiments) {
   const items: React.ReactNode[] = [];
   if (sol) {
@@ -162,14 +164,15 @@ function Findings({ sol, dat }: Experiments) {
     const yoy = by("market + year-over-year");
     const sel = by("market + selected");
     const scaled = by("production, vol-scaled target");
+    const beatsRw = best.vs_rw_pct["0.5"] < 0;
     items.push(
       <>
-        <strong>SOL model.</strong> The best feature set ({label(best.arm)}) is {signedPct(best.vs_market_pct)} against market features
-        alone, better in {best.folds_better_than_market} of {sol.folds.length} windows, but still {signedPct(best.vs_rw_pct["0.5"])} behind the
-        random walk at the median, so SOL scenarios stay on the random walk.
-        {yoy && <> Year-over-year changes made it worse in every form ({signedPct(yoy.vs_market_pct)} as a family).</>}
-        {scaled && <> Training on the return ÷ volatility instead of the raw return did not help.</>}
-        {sel && <> Keeping the features that helped on older windows gave {signedPct(sel.holdout_vs_market_pct)} on the newest: selection overfits.</>}
+        <strong>SOL model.</strong> The best feature set ({label(best.arm)}) is {signedPct(best.vs_market_pct)} against market features alone,
+        better in {best.folds_better_than_market} of {sol.folds.length} windows, {beatsRw ? "and" : "but still"} {signedPct(best.vs_rw_pct["0.5"])}{" "}
+        {beatsRw ? "ahead of" : "behind"} the random walk at the median{beatsRw ? "." : ", so SOL scenarios stay on the random walk."}
+        {yoy && <> Year-over-year changes {yoy.vs_market_pct > 0 ? "made it worse" : "helped"} as a family ({signedPct(yoy.vs_market_pct)}).</>}
+        {scaled && <> Training on the return ÷ volatility instead of the raw return gave {signedPct(scaled.vs_market_pct)}.</>}
+        {sel && <> Keeping the features that helped on older windows gave {signedPct(sel.holdout_vs_market_pct)} on the newest{sel.holdout_vs_market_pct > 0 ? ": selection overfits" : ""}.</>}
       </>,
     );
   }
@@ -177,20 +180,30 @@ function Findings({ sol, dat }: Experiments) {
     const at = (n: string) => dat.arms.find((a) => a.arm === n && a.horizon === 20);
     const line = at("β line");
     const prod = dat.arms.find((a) => a.arm.endsWith("(production)") && a.horizon === 20);
-    const ci = (d?: number | null, lo?: number | null, hi?: number | null) => `${signed(d)} [${signed(lo)}, ${signed(hi)}]`;
+    // which of the two ingredients wins for each company, from the per-company losses of this run
+    const lineBy = dat.byTicker["β line"] ?? {};
+    const chronosBy = dat.byTicker["price"] ?? {};
+    const tickers = Object.keys(lineBy).filter((t) => chronosBy[t] != null);
+    const lineWins = tickers.filter((t) => lineBy[t] < chronosBy[t]);
+    const chronosWins = tickers.filter((t) => lineBy[t] >= chronosBy[t]);
     if (line && prod)
       items.push(
         <>
-          <strong>Share prices, SOL path known.</strong> A β line (last price + β × the SOL path) beats Chronos-2 alone by{" "}
-          {ci(line.vs_chronos, line.ci2_lo, line.ci2_hi)} at 20 sessions. Averaging the two, which the dashboard now publishes, beats
-          Chronos-2 by {ci(prod.vs_chronos, prod.ci2_lo, prod.ci2_hi)} and is within noise of the line ({ci(line.vs_production, line.ci_lo, line.ci_hi)}):
-          the line wins for DFDV and UPXI, Chronos-2 for FWDI and HSDT. Network activity as levels, 30-day or year-over-year changes, and
-          return or excess-return targets, did not beat that by more than the noise.
+          <strong>Share prices, SOL path known.</strong> A β line (last price + β × the SOL path) against Chronos-2 alone:{" "}
+          {signedCi(line.vs_chronos, line.ci2_lo, line.ci2_hi)} at 20 sessions. Their average, which the dashboard publishes:{" "}
+          {signedCi(prod.vs_chronos, prod.ci2_lo, prod.ci2_hi)} against Chronos-2 and {signedCi(line.vs_production, line.ci_lo, line.ci_hi)} from the
+          line to the average (an interval that spans zero is within noise).
+          {tickers.length > 0 && (
+            <>
+              {" "}
+              By company, the line is ahead for {lineWins.join(", ") || "none"} and Chronos-2 for {chronosWins.join(", ") || "none"}.
+            </>
+          )}
         </>,
       );
   }
   return (
-    <ul className="mb-5 list-disc space-y-1.5 pl-5 text-sm">
+    <ul className="mb-5 list-disc space-y-1.5 pl-5 text-sm leading-relaxed">
       {items.map((it, i) => (
         <li key={i}>{it}</li>
       ))}
@@ -213,9 +226,12 @@ export function ExperimentTables({ experiments }: { experiments: Experiments }) 
             the single features that helped on the {sol.selection_folds} older windows; the newest {sol.folds.length - sol.selection_folds} windows
             show whether that held up.
           </p>
-          <div className="-mx-4 mt-2 overflow-x-auto sm:mx-0">
-            <SolTable arms={sol.arms} folds={sol.folds.length} selectionFolds={sol.selection_folds} />
-          </div>
+          <details className="mt-2">
+            <summary className="cursor-pointer text-xs font-medium text-accent">All {sol.arms.length} feature sets</summary>
+            <div className="-mx-4 mt-2 overflow-x-auto sm:mx-0">
+              <SolTable arms={sol.arms} folds={sol.folds.length} selectionFolds={sol.selection_folds} />
+            </div>
+          </details>
         </div>
       )}
       {dat && (
@@ -227,9 +243,12 @@ export function ExperimentTables({ experiments }: { experiments: Experiments }) 
             summed over the horizon by simulation. &ldquo;Excess return&rdquo; is what β × SOL leaves over: Chronos-2 forecasts it and
             β × the SOL path is added back.
           </p>
-          <div className="-mx-4 mt-2 overflow-x-auto sm:mx-0">
-            <DatTable arms={dat.arms} />
-          </div>
+          <details className="mt-2">
+            <summary className="cursor-pointer text-xs font-medium text-accent">All {new Set(dat.arms.map((a) => a.arm)).size} models, every horizon</summary>
+            <div className="-mx-4 mt-2 overflow-x-auto sm:mx-0">
+              <DatTable arms={dat.arms} />
+            </div>
+          </details>
         </div>
       )}
     </>
