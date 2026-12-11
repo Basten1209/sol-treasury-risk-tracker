@@ -27,10 +27,10 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
       <body className="flex min-h-full flex-col">
-        <header className="sticky top-0 z-30 border-b border-border bg-surface/90 backdrop-blur">
+        <header className="sticky top-0 z-30 border-b border-border bg-background/80 backdrop-blur">
           <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-2.5">
             <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight">
-              <span aria-hidden className="inline-block h-2.5 w-2.5 rounded-sm bg-accent" />
+              <span aria-hidden className="inline-block h-2.5 w-2.5 rounded-sm bg-sol" />
               SOL Treasury Risk Tracker
             </Link>
             {/* usePathname reads the URL: the fallback is the same nav without an active item */}
@@ -41,7 +41,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         </header>
         <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6">{children}</main>
         <footer className="border-t border-border">
-          <div className="mx-auto w-full max-w-7xl space-y-1 px-4 py-4 text-xs text-muted">
+          <div className="mx-auto w-full max-w-7xl space-y-1 px-4 py-4 text-xs text-muted-foreground">
             <p>
               Market, treasury and onchain data by{" "}
               {SOURCES.map((s, i) => (

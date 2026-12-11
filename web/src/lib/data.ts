@@ -1,6 +1,7 @@
 import "server-only";
 import { cacheLife } from "next/cache";
 import { hasDatabase, query } from "./db";
+import type { BenchmarkFit, CompanyOutlook, Outlook, OutlookPoint, Scenario } from "./outlook";
 
 // Every reader is cached ("use cache") because mart tables change only when a
 // pipeline build is published. Numbers are cast to float8 and dates to text in
@@ -364,81 +365,6 @@ export async function getCompany(ticker: string): Promise<CompanyDetail | null> 
 
 // ------------------------------------------------------------------ forecasts
 
-export type ForecastRow = {
-  scenario: string;
-  horizon: number;
-  target_date: string;
-  sol_price: number;
-  px_q05: number;
-  px_q10: number;
-  px_q25: number;
-  px_q50: number;
-  px_q75: number;
-  px_q90: number;
-  px_q95: number;
-  mnav_q10: number | null;
-  mnav_q50: number | null;
-  mnav_q90: number | null;
-  mnav_basis: string | null;
-};
-
-/** Backtest scores of one variant for this company at the forecast horizon. */
-export type VariantScore = { variant: string; wql: number; coverage_80: number; n: number };
-
-export type CompanyForecast = {
-  origin: string;
-  model_ver: string;
-  close: number;
-  sol: number;
-  rows: ForecastRow[];
-  history: [string, number | null][];
-  /** latest backtest, this ticker, 20 sessions: published variant, Chronos-2 alone, random walk */
-  backtest: VariantScore[];
-};
-
-export async function getCompanyForecast(ticker: string): Promise<CompanyForecast | null> {
-  "use cache";
-  cacheLife("dashboard");
-  if (!hasDatabase()) return null;
-  const [head] = await query<{ origin: string; model_ver: string }>(
-    // the latest scenario run of the latest origin: what the pipeline published last
-    `SELECT d.origin::text AS origin, d.model_ver FROM ml.dat_forecasts d JOIN ml.model_runs r USING (model_run_id)
-     WHERE d.ticker = $1 ORDER BY d.origin DESC, r.created_at DESC LIMIT 1`,
-    [ticker],
-  );
-  if (!head) return null;
-  const [rows, hist, backtest] = await Promise.all([
-    query<ForecastRow>(
-      `SELECT scenario, horizon, target_date::text AS target_date, sol_price, px_q05, px_q10, px_q25, px_q50, px_q75,
-              px_q90, px_q95, mnav_q10, mnav_q50, mnav_q90, mnav_basis
-       FROM ml.dat_forecasts WHERE ticker = $1 AND origin = $2 AND model_ver = $3 ORDER BY scenario, horizon`,
-      [ticker, head.origin, head.model_ver],
-    ),
-    query<{ t: string; close: number | null; sol: number | null }>(
-      `SELECT f.session_date::text AS t, f.close::float8 AS close, f.sol_usclose::float8 AS sol
-       FROM mart.features_daily f WHERE f.ticker = $1 AND f.session_date <= $2
-       ORDER BY f.session_date DESC LIMIT 90`,
-      [ticker, head.origin],
-    ),
-    query<VariantScore>(
-      `SELECT variant, wql, coverage_80, n FROM ml.backtest_metrics
-       WHERE eval_id = (SELECT model_run_id FROM ml.model_runs WHERE stage = 'backtest' ORDER BY created_at DESC LIMIT 1)
-         AND ticker = $1 AND horizon = 20 AND variant IN ('grid', 'blend', 'oracle', 'random_walk', 'beta_line')`,
-      [ticker],
-    ),
-  ]);
-  const last = hist[0];
-  return {
-    origin: head.origin,
-    model_ver: head.model_ver,
-    close: last?.close ?? NaN,
-    sol: last?.sol ?? NaN,
-    rows,
-    history: hist.reverse().map((h) => [h.t, h.close]),
-    backtest,
-  };
-}
-
 export type StressCell = {
   ticker: string;
   scenario: string;
@@ -572,6 +498,8 @@ export type Methodology = {
   experiments: Experiments;
   build: Build | null;
   solModel: { origin: string; metrics: Record<string, unknown>; config: Record<string, unknown> } | null;
+  /** the latest SOL benchmark fit (AR(1)), with the same projection from other windows */
+  benchmark: { origin: string; model_ver: string; metrics: BenchmarkFit } | null;
   backtest: {
     created_at: string;
     config: Record<string, unknown>;
@@ -591,7 +519,7 @@ export async function getMethodology(): Promise<Methodology | null> {
   "use cache";
   cacheLife("dashboard");
   if (!hasDatabase()) return null;
-  const [build, sol, bt, live, fc, validation, stats, exps, conditional] = await Promise.all([
+  const [build, sol, bt, live, fc, validation, stats, exps, conditional, bench] = await Promise.all([
     latestBuild(),
     query<{ origin: string; metrics: Record<string, unknown>; config: Record<string, unknown> }>(
       `SELECT origin::text AS origin, metrics, config FROM ml.model_runs WHERE stage = 'sol_quantiles'
@@ -617,6 +545,10 @@ export async function getMethodology(): Promise<Methodology | null> {
               px_q10, px_q50, px_q90, wql, covered_80, wql_random_walk
        FROM ml.conditional_scores ORDER BY target_date DESC, origin DESC, ticker, horizon`,
     ).catch(() => []),  // before migration 009
+    query<{ origin: string; model_ver: string; metrics: BenchmarkFit }>(
+      `SELECT origin::text AS origin, model_ver, metrics FROM ml.model_runs WHERE stage = 'sol_benchmark'
+       ORDER BY origin DESC, created_at DESC LIMIT 1`,
+    ),
   ]);
   const solExp = exps.find((e) => e.kind === "sol");
   const datExp = exps.find((e) => e.kind === "dat");
@@ -659,6 +591,7 @@ export async function getMethodology(): Promise<Methodology | null> {
     experiments,
     build,
     solModel: sol[0] ?? null,
+    benchmark: bench[0] ?? null,
     backtest,
     live: live[0],
     conditional,
@@ -816,5 +749,107 @@ export async function getOnchain(): Promise<Onchain | null> {
     weekend,
     weekendStats: (stats.weekend_signal as WeekendStats | undefined) ?? null,
     lstYield: (stats.lst_yield as LstYield[] | undefined) ?? [],
+  };
+}
+
+// ------------------------------------------------------------------ outlook
+
+const OUTLOOK_SESSIONS = 260; // about a year of sessions per company: decomposition periods up to 1Y
+
+/**
+ * What the dashboard leads with: the SOL benchmark (AR(1), ml.model_runs stage 'sol_benchmark'),
+ * each core company's share price along it and along SOL -20% / +20% (the latest published
+ * scenario run, a beta line), the sessions behind the decomposition and the risk map, and the
+ * backtest that says how far the line can be trusted once SOL's path is known.
+ */
+export async function getOutlook(): Promise<Outlook | null> {
+  "use cache";
+  cacheLife("dashboard");
+  if (!hasDatabase()) return null;
+  const [benchRuns, datRuns, hist, bt] = await Promise.all([
+    query<{ origin: string; model_ver: string; metrics: BenchmarkFit }>(
+      `SELECT origin::text AS origin, model_ver, metrics FROM ml.model_runs
+       WHERE stage = 'sol_benchmark' ORDER BY origin DESC, created_at DESC LIMIT 1`,
+    ),
+    query<{ model_run_id: string; origin: string; model_ver: string; config: Record<string, unknown> }>(
+      `SELECT model_run_id::text AS model_run_id, origin::text AS origin, model_ver, config FROM ml.model_runs
+       WHERE stage = 'dat_scenarios' ORDER BY origin DESC, created_at DESC LIMIT 1`,
+    ),
+    query<OutlookPoint & { ticker: string }>(
+      `SELECT ticker, t, close, nav_ps, mnav_mcap, sol, split_ratio, cover_margin, net_claims FROM (
+         SELECT f.ticker, f.session_date::text AS t, f.close::float8 AS close,
+                CASE WHEN f.market_cap IS NOT NULL THEN (f.nav / NULLIF(f.shares, 0))::float8 END AS nav_ps,
+                CASE WHEN f.mnav_mcap BETWEEN 0.05 AND 20 THEN f.mnav_mcap::float8 END AS mnav_mcap,
+                f.sol_usclose::float8 AS sol, f.split_ratio::float8 AS split_ratio,
+                f.cover_margin::float8 AS cover_margin, f.net_claims::float8 AS net_claims,
+                row_number() OVER (PARTITION BY f.ticker ORDER BY f.session_date DESC) AS rn
+         FROM mart.features_daily f JOIN core.companies c USING (entity_id)
+         WHERE c.cohort = 'core') x
+       WHERE rn <= ${OUTLOOK_SESSIONS} ORDER BY ticker, t`,
+    ),
+    query<{ variant: string; wql: number; coverage_80: number; n: number }>(
+      `SELECT variant, wql, coverage_80, n FROM ml.backtest_metrics
+       WHERE eval_id = (SELECT model_run_id FROM ml.model_runs WHERE stage = 'backtest' ORDER BY created_at DESC LIMIT 1)
+         AND ticker = 'ALL' AND horizon = 20`,
+    ),
+  ]);
+  const run = datRuns[0];
+  if (!run) return null;
+  const bench = benchRuns[0]?.origin === run.origin ? benchRuns[0] : null;
+  const [rows, solRows] = await Promise.all([
+    query<{ ticker: string; scenario: string; h: number; t: string; sol_price: number; px_q50: number; mnav_q50: number | null }>(
+      `SELECT ticker, scenario, horizon AS h, target_date::text AS t, sol_price, px_q50, mnav_q50
+       FROM ml.dat_forecasts
+       WHERE model_run_id = $1::uuid
+         AND (scenario IN ('benchmark', 'stress_-20', 'stress_+20') OR (scenario LIKE 'stress%' AND horizon = 20))
+       ORDER BY ticker, scenario, horizon`,
+      [run.model_run_id],
+    ),
+    bench
+      ? query<{ h: number; t: string; q50: number }>(
+          `SELECT horizon AS h, target_date::text AS t, q50 FROM ml.cov_forecasts
+           WHERE origin = $1 AND model_ver = $2 AND variable = 'sol_log_return' ORDER BY horizon`,
+          [bench.origin, bench.model_ver],
+        )
+      : Promise.resolve([]),
+  ]);
+  const history: Record<string, OutlookPoint[]> = {};
+  for (const { ticker, ...p } of hist) (history[ticker] ??= []).push(p);
+  const config = run.config as { beta?: Record<string, number>; combination?: { beta?: Record<string, number> } };
+  const betas = config.beta ?? config.combination?.beta ?? {};
+  const companies: Record<string, CompanyOutlook> = {};
+  let sol0 = NaN;
+  for (const [ticker, pts] of Object.entries(history)) {
+    const at = pts.filter((p) => p.t <= run.origin).at(-1);
+    if (!at?.close || !at.sol || betas[ticker] == null) continue;
+    sol0 = at.sol;
+    const mine = rows.filter((r) => r.ticker === ticker);
+    const path = (s: Scenario) =>
+      mine.filter((r) => r.scenario === s).map((r) => ({ h: r.h, t: r.t, sol: r.sol_price, px: r.px_q50, mnav: r.mnav_q50 }));
+    const hasDebt = at.net_claims != null && at.net_claims > 0 && at.cover_margin != null;
+    companies[ticker] = {
+      ticker,
+      beta: betas[ticker],
+      close: at.close,
+      sol: at.sol,
+      coverPx: hasDebt ? at.sol * (1 - (at.cover_margin as number)) : null,
+      netCash: at.net_claims != null && at.net_claims <= 0,
+      paths: Object.fromEntries((["benchmark", "stress_-20", "stress_+20"] as Scenario[]).map((s) => [s, path(s)]).filter(([, p]) => p.length)),
+      grid: mine
+        .filter((r) => r.scenario.startsWith("stress") && r.h === 20)
+        .map((r) => ({ move: Number(r.scenario.replace("stress_", "")) / 100, px: r.px_q50 }))
+        .sort((a, b) => a.move - b.move),
+    };
+  }
+  return {
+    origin: run.origin,
+    benchmarkVer: bench?.model_ver ?? null,
+    modelVer: run.model_ver,
+    fit: bench?.metrics ?? null,
+    sol0,
+    solPath: solRows.map((r) => ({ h: r.h, t: r.t, sol: sol0 * Math.exp(r.q50) })),
+    companies,
+    history,
+    backtest: Object.fromEntries(bt.map((r) => [r.variant, { wql: r.wql, coverage_80: r.coverage_80, n: r.n }])),
   };
 }

@@ -65,19 +65,19 @@ export function ForestPlot({
   const x = (v: number) => labelWidth + ((Math.min(Math.max(v, d0), d1) - d0) / (d1 - d0)) * plotW;
   const height = top + rows.length * rowH + 22;
   const ticks = ticksBetween(d0, d1, 6);
-  const color = { pass: "var(--accent)", fail: "var(--high)", neutral: "var(--muted)" } as const;
+  const color = { pass: "var(--sol)", fail: "var(--high)", neutral: "var(--muted-foreground)" } as const;
   return (
     <svg viewBox={`0 0 ${width} ${height}`} className="block h-auto w-full" style={{ maxWidth: width * 1.25 }} role="img" aria-label={axisLabel ?? "estimates with intervals"}>
       {ticks.map((t) => (
         <g key={t}>
           <line x1={x(t)} x2={x(t)} y1={top - 4} y2={top + rows.length * rowH} stroke={t === 0 ? "var(--axis)" : "var(--grid)"} strokeWidth={1} />
-          <text x={x(t)} y={top + rows.length * rowH + 14} textAnchor="middle" fontSize={10} fill="var(--muted)">
+          <text x={x(t)} y={top + rows.length * rowH + 14} textAnchor="middle" fontSize={10} fill="var(--muted-foreground)">
             {format(t)}
           </text>
         </g>
       ))}
       {axisLabel && (
-        <text x={better === "left" ? labelWidth : labelWidth + plotW} y={10} textAnchor={better === "left" ? "start" : "end"} fontSize={10} fill="var(--muted)">
+        <text x={better === "left" ? labelWidth : labelWidth + plotW} y={10} textAnchor={better === "left" ? "start" : "end"} fontSize={10} fill="var(--muted-foreground)">
           {better === "left" ? `← ${axisLabel}` : `${axisLabel} →`}
         </text>
       )}
@@ -86,23 +86,23 @@ export function ForestPlot({
         const c = color[r.tone ?? "neutral"];
         return (
           <g key={r.label}>
-            {i % 2 === 1 && <rect x={0} y={cy - rowH / 2} width={width} height={rowH} fill="var(--surface-2)" opacity={0.5} />}
+            {i % 2 === 1 && <rect x={0} y={cy - rowH / 2} width={width} height={rowH} fill="var(--muted)" opacity={0.5} />}
             <text x={0} y={cy + (r.note ? -3 : 4)} fontSize={12} fontWeight={r.strong ? 600 : 400} fill="var(--foreground)">
               {r.label}
             </text>
             {r.note && (
-              <text x={0} y={cy + 11} fontSize={10} fill="var(--muted)">
+              <text x={0} y={cy + 11} fontSize={10} fill="var(--muted-foreground)">
                 {r.note}
               </text>
             )}
             {(r.dots ?? []).map((d) => (
-              <circle key={d.label} cx={x(d.value)} cy={cy} r={2.5} fill="none" stroke="var(--muted)" strokeWidth={1}>
+              <circle key={d.label} cx={x(d.value)} cy={cy} r={2.5} fill="none" stroke="var(--muted-foreground)" strokeWidth={1}>
                 <title>{`${d.label}: ${format(d.value)}`}</title>
               </circle>
             ))}
             {r.lo != null && r.hi != null && <line x1={x(r.lo)} x2={x(r.hi)} y1={cy} y2={cy} stroke={c} strokeWidth={2} strokeLinecap="round" />}
-            {r.est != null && <circle cx={x(r.est)} cy={cy} r={4.5} fill={c} stroke="var(--surface)" strokeWidth={1.5} />}
-            <text x={width} y={cy + 4} textAnchor="end" fontSize={11} fontWeight={r.strong ? 600 : 400} fill={r.tone === "neutral" || r.tone == null ? "var(--muted)" : "var(--foreground)"} style={{ fontVariantNumeric: "tabular-nums" }}>
+            {r.est != null && <circle cx={x(r.est)} cy={cy} r={4.5} fill={c} stroke="var(--card)" strokeWidth={1.5} />}
+            <text x={width} y={cy + 4} textAnchor="end" fontSize={11} fontWeight={r.strong ? 600 : 400} fill={r.tone === "neutral" || r.tone == null ? "var(--muted-foreground)" : "var(--foreground)"} style={{ fontVariantNumeric: "tabular-nums" }}>
               {r.text ?? (r.est == null ? "–" : `${format(r.est)}${r.lo != null && r.hi != null ? ` [${format(r.lo)}, ${format(r.hi)}]` : ""}`)}
             </text>
           </g>
@@ -147,13 +147,13 @@ export function BarRows({
               {r.label}
             </text>
             {r.value != null && (
-              <rect x={labelWidth} y={cy - 5} width={Math.max(1, x(r.value) - labelWidth)} height={10} rx={3} fill={r.tone === "accent" ? "var(--accent)" : "var(--mark-muted)"} />
+              <rect x={labelWidth} y={cy - 5} width={Math.max(1, x(r.value) - labelWidth)} height={10} rx={3} fill={r.tone === "accent" ? "var(--sol)" : "var(--mark-muted)"} />
             )}
             <text x={r.value != null ? x(r.value) + 6 : labelWidth} y={cy + 4} fontSize={11} fontWeight={r.strong ? 600 : 400} fill="var(--foreground)" style={{ fontVariantNumeric: "tabular-nums" }}>
               {r.value == null ? "–" : (r.text ?? format(r.value))}
             </text>
             {r.note && (
-              <text x={width} y={cy + 4} textAnchor="end" fontSize={11} fill="var(--muted)">
+              <text x={width} y={cy + 4} textAnchor="end" fontSize={11} fill="var(--muted-foreground)">
                 {r.note}
               </text>
             )}
@@ -163,7 +163,7 @@ export function BarRows({
       {reference && (
         <g>
           <line x1={x(reference.value)} x2={x(reference.value)} y1={top - 2} y2={height - 2} stroke="var(--foreground)" strokeWidth={1} strokeDasharray="3 3" />
-          <text x={x(reference.value)} y={10} textAnchor="middle" fontSize={10} fill="var(--muted)">
+          <text x={x(reference.value)} y={10} textAnchor="middle" fontSize={10} fill="var(--muted-foreground)">
             {reference.label}
           </text>
         </g>
@@ -212,18 +212,18 @@ export function XYChart({
         {ticksBetween(0, y1, 4).map((t) => (
           <g key={`y${t}`}>
             <line x1={m.l} x2={width - m.r} y1={y(t)} y2={y(t)} stroke="var(--grid)" />
-            <text x={m.l - 6} y={y(t) + 3.5} textAnchor="end" fontSize={10} fill="var(--muted)">
+            <text x={m.l - 6} y={y(t) + 3.5} textAnchor="end" fontSize={10} fill="var(--muted-foreground)">
               {yFormat(t)}
             </text>
           </g>
         ))}
         {ticksBetween(x0, x1, 6).map((t) => (
-          <text key={`x${t}`} x={x(t)} y={height - m.b + 14} textAnchor="middle" fontSize={10} fill="var(--muted)">
+          <text key={`x${t}`} x={x(t)} y={height - m.b + 14} textAnchor="middle" fontSize={10} fill="var(--muted-foreground)">
             {xFormat(t)}
           </text>
         ))}
         {xLabel && (
-          <text x={(m.l + width - m.r) / 2} y={height - 4} textAnchor="middle" fontSize={10} fill="var(--muted)">
+          <text x={(m.l + width - m.r) / 2} y={height - 4} textAnchor="middle" fontSize={10} fill="var(--muted-foreground)">
             {xLabel}
           </text>
         )}
@@ -241,8 +241,8 @@ export function XYChart({
         ))}
         {marks.map((mk) => (
           <g key={mk.label}>
-            <circle cx={x(mk.x)} cy={y(mk.y)} r={4.5} fill={css(mk.color ?? "--foreground")} stroke="var(--surface)" strokeWidth={1.5} />
-            <text x={x(mk.x) + 7} y={y(mk.y) - 6} fontSize={11} fontWeight={600} fill="var(--foreground)" stroke="var(--surface)" strokeWidth={3} paintOrder="stroke">
+            <circle cx={x(mk.x)} cy={y(mk.y)} r={4.5} fill={css(mk.color ?? "--foreground")} stroke="var(--card)" strokeWidth={1.5} />
+            <text x={x(mk.x) + 7} y={y(mk.y) - 6} fontSize={11} fontWeight={600} fill="var(--foreground)" stroke="var(--card)" strokeWidth={3} paintOrder="stroke">
               {mk.label}
             </text>
           </g>
@@ -282,24 +282,24 @@ export function ScatterPlot({
         <g key={t}>
           <line x1={m.l} x2={width - m.r} y1={y(t)} y2={y(t)} stroke={t === 0 ? "var(--axis)" : "var(--grid)"} />
           <line x1={x(t)} x2={x(t)} y1={m.t} y2={height - m.b} stroke={t === 0 ? "var(--axis)" : "var(--grid)"} />
-          <text x={m.l - 6} y={y(t) + 3.5} textAnchor="end" fontSize={10} fill="var(--muted)">
+          <text x={m.l - 6} y={y(t) + 3.5} textAnchor="end" fontSize={10} fill="var(--muted-foreground)">
             {format(t)}
           </text>
-          <text x={x(t)} y={height - m.b + 13} textAnchor="middle" fontSize={10} fill="var(--muted)">
+          <text x={x(t)} y={height - m.b + 13} textAnchor="middle" fontSize={10} fill="var(--muted-foreground)">
             {format(t)}
           </text>
         </g>
       ))}
       {diagonal && <line x1={x(-span)} y1={y(-span)} x2={x(span)} y2={y(span)} stroke="var(--axis)" strokeDasharray="3 3" />}
       {points.map((p) => (
-        <circle key={p.label} cx={x(p.x)} cy={y(p.y)} r={4.5} fill="var(--accent)" fillOpacity={0.75} stroke="var(--surface)" strokeWidth={1.5}>
+        <circle key={p.label} cx={x(p.x)} cy={y(p.y)} r={4.5} fill="var(--sol)" fillOpacity={0.75} stroke="var(--card)" strokeWidth={1.5}>
           <title>{`${p.label}: ${xLabel} ${format(p.x)}, ${yLabel} ${format(p.y)}`}</title>
         </circle>
       ))}
-      <text x={(m.l + width - m.r) / 2} y={height - 4} textAnchor="middle" fontSize={10.5} fill="var(--muted)">
+      <text x={(m.l + width - m.r) / 2} y={height - 4} textAnchor="middle" fontSize={10.5} fill="var(--muted-foreground)">
         {xLabel}
       </text>
-      <text x={11} y={(m.t + height - m.b) / 2} textAnchor="middle" fontSize={10.5} fill="var(--muted)" transform={`rotate(-90 11 ${(m.t + height - m.b) / 2})`}>
+      <text x={11} y={(m.t + height - m.b) / 2} textAnchor="middle" fontSize={10.5} fill="var(--muted-foreground)" transform={`rotate(-90 11 ${(m.t + height - m.b) / 2})`}>
         {yLabel}
       </text>
     </svg>
@@ -308,7 +308,7 @@ export function ScatterPlot({
 
 export function Legend({ items }: { items: { name: string; color: string; dashed?: boolean; swatch?: boolean }[] }) {
   return (
-    <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+    <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
       {items.map((s) => (
         <span key={s.name} className="inline-flex items-center gap-1.5">
           {s.swatch ? (
@@ -351,7 +351,7 @@ export function ShareBars({
         {ticksBetween(0, max, 3).map((t) => (
           <g key={t}>
             <line x1={m.l} x2={width - m.r} y1={y(t)} y2={y(t)} stroke="var(--grid)" />
-            <text x={m.l - 6} y={y(t) + 3.5} textAnchor="end" fontSize={10} fill="var(--muted)">
+            <text x={m.l - 6} y={y(t) + 3.5} textAnchor="end" fontSize={10} fill="var(--muted-foreground)">
               {Math.round(t * 100)}%
             </text>
           </g>
@@ -361,26 +361,26 @@ export function ShareBars({
           const w = Math.min(24, band - 14);
           return (
             <g key={l}>
-              <rect x={cx - w / 2} y={y(observed[i])} width={w} height={Math.max(0, y(0) - y(observed[i]))} rx={3} fill="var(--accent)">
+              <rect x={cx - w / 2} y={y(observed[i])} width={w} height={Math.max(0, y(0) - y(observed[i]))} rx={3} fill="var(--sol)">
                 <title>{`${l}: observed ${(observed[i] * 100).toFixed(0)}%, expected ${(expected[i] * 100).toFixed(0)}%`}</title>
               </rect>
               <line x1={cx - w / 2 - 4} x2={cx + w / 2 + 4} y1={y(expected[i])} y2={y(expected[i])} stroke="var(--foreground)" strokeWidth={2} />
               <text x={cx} y={y(observed[i]) - 4} textAnchor="middle" fontSize={10} fontWeight={600} fill="var(--foreground)">
                 {(observed[i] * 100).toFixed(0)}
               </text>
-              <text x={cx} y={height - m.b + 13} textAnchor="middle" fontSize={9.5} fill="var(--muted)">
+              <text x={cx} y={height - m.b + 13} textAnchor="middle" fontSize={9.5} fill="var(--muted-foreground)">
                 {l}
               </text>
             </g>
           );
         })}
-        <text x={(m.l + width - m.r) / 2} y={height - 3} textAnchor="middle" fontSize={10} fill="var(--muted)">
+        <text x={(m.l + width - m.r) / 2} y={height - 3} textAnchor="middle" fontSize={10} fill="var(--muted-foreground)">
           where the outcome fell among the forecast quantiles
         </text>
       </svg>
-      <div className="mt-1 flex flex-wrap gap-x-4 text-xs text-muted">
+      <div className="mt-1 flex flex-wrap gap-x-4 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block h-2.5 w-3 rounded-sm bg-accent" /> observed share (%)
+          <span className="inline-block h-2.5 w-3 rounded-sm bg-sol" /> observed share (%)
         </span>
         <span className="inline-flex items-center gap-1.5">
           <svg width={16} height={6} aria-hidden>
@@ -403,12 +403,12 @@ export function Flow({ stages }: { stages: FlowStage[] }) {
     <ol className="grid gap-2 lg:grid-flow-col lg:auto-cols-fr lg:gap-0">
       {stages.map((s, i) => (
         <li key={s.title} className="relative flex lg:pr-5 lg:last:pr-0">
-          <div className={`flex-1 rounded-lg border p-3 ${s.tone === "accent" ? "border-accent/50 bg-accent/5" : "border-border bg-surface-2/50"}`}>
+          <div className={`flex-1 rounded-lg border p-3 ${s.tone === "accent" ? "border-sol/50 bg-sol/5" : "border-border bg-muted/50"}`}>
             <div className="flex items-baseline gap-2">
-              <span className="text-[10px] font-semibold text-muted">{i + 1}</span>
+              <span className="text-[10px] font-semibold text-muted-foreground">{i + 1}</span>
               <span className="text-sm font-semibold">{s.title}</span>
             </div>
-            <div className="mt-0.5 text-[11px] leading-snug text-muted">{s.subtitle}</div>
+            <div className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{s.subtitle}</div>
             <ul className="mt-2 space-y-0.5 text-xs leading-snug">
               {s.lines.map((l, j) => (
                 <li key={j}>{l}</li>

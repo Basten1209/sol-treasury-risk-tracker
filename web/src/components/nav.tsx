@@ -13,7 +13,7 @@ const PAGES = [
 const COMPANIES = ["FWDI", "DFDV", "UPXI", "HSDT"];
 
 const item = (active: boolean) =>
-  `rounded-md px-2.5 py-1 ${active ? "bg-foreground text-background font-medium" : "text-muted hover:bg-surface-2 hover:text-foreground"}`;
+  `rounded-md px-2.5 py-1 ${active ? "bg-foreground text-background font-medium" : "text-muted-foreground hover:bg-muted hover:text-foreground"}`;
 
 /** `pathname` null renders the links without an active state (the prerender fallback). */
 export function NavLinks({ pathname }: { pathname: string | null }) {
