@@ -1,28 +1,32 @@
-"""`datrisk forecast`: SOL quantile paths (LightGBM) and DAT price scenarios (Chronos-2), plan 8.
+"""`datrisk forecast`: SOL paths (an AR(1) benchmark and LightGBM quantiles) and the share
+price of each DAT company along each SOL path (a beta line), plan 8.
 
-Stage A trains LightGBM quantile models of the SOL log return k calendar days
-ahead (k = 1..32) on SOL and BTC daily data since 2020, once with market
-features only and once adding Solana network activity (DefiLlama: DEX volume
-momentum, 30-day changes of stablecoin supply and of TVL in SOL), and checks each
-quantile against a random walk (zero drift, 30-day realized volatility) with
-expanding-window cross-validation. Each of q10, q50 and q90 comes from
-whichever of the three had the lowest pinball loss, so a model is used only
-where it measurably helps.
+Stage A has two parts.
 
-Stage B feeds each core company's split-adjusted log price to Chronos-2 with
-past-only covariates (market-cap mNAV, beta, volume, and Solana network
-activity when the latest backtest shows it helps) and known-future ones
-(log SOL, log cost/SOL), once per SOL scenario: the three model paths and
-seven fixed stress paths. Each Chronos-2 quantile is then averaged with the
-same quantile of a beta line (last price + shrunk beta x the SOL path, with a
-normal band from the 60-session residual volatility). In `datrisk experiment`
-the line alone beat Chronos-2 for DFDV and UPXI and Chronos-2 beat it for FWDI
-and HSDT; the average was close to the best for all four and beat Chronos-2
-alone at 5, 10 and 20 sessions. Within a scenario the SOL path is fixed, so
-mNAV is monotonic in the share price and price quantiles map to mNAV quantiles.
+- The SOL benchmark: an AR(1) of the daily SOL log return on the previous day's, fitted
+  by OLS on the last 365 daily returns, projected 20 sessions ahead. Its lag coefficient
+  is close to zero, so the benchmark is in effect the last year's average drift; the fit,
+  and the same projection from two other windows, are stored with it so the dashboard
+  can say how much the window alone moves it. This is the path the dashboard draws as
+  "if SOL keeps going as it has": a stated assumption, not a forecast that beats anything.
+- LightGBM quantile models of the SOL log return k calendar days ahead (k = 1..32) on
+  SOL and BTC daily data since 2020, with and without Solana network activity, each
+  quantile checked against a random walk with expanding-window cross-validation and used
+  only where it wins. Kept for the composite risk score's validation and the
+  Methodology page.
 
-Variables derived from the share price are never given as future covariates
-(plan 8.1): that would make the forecast an identity of the mNAV forecast.
+Stage B maps every SOL path to each core company's share price with a beta line: last
+price x (SOL ratio)^beta, beta being the 60-session beta shrunk toward 1, with a normal
+band from the 60-session residual volatility. In the weekly backtest, given the SOL path
+that happened, this one line had the lowest 20-session loss of the eleven variants
+(Chronos-2 with the SOL path, and Chronos-2 averaged with the line, were within noise of
+it), so the dashboard publishes the line: one formula whose inputs are all on the page.
+The SOL paths are the benchmark, the three LightGBM quantile paths and seven straight
+stress paths. Within a scenario the SOL path is fixed, so mNAV is monotonic in the share
+price and price quantiles map to mNAV quantiles.
+
+Chronos-2 (`load_chronos`, `predict_prices`, `combine`) remains in the backtest and in
+`datrisk experiment`, which keep scoring it against the line.
 """
 
 from __future__ import annotations
@@ -59,6 +63,10 @@ FEATURES = [
 ONCHAIN_FEATURES = ["dex_mom", "stable_g30", "tvl_sol_g30"]
 ONCHAIN_COVARIATES = ["dex_lvl", "fees_lvl", "stable_lvl"]
 Z7 = np.array([-1.6449, -1.2816, -0.6745, 0.0, 0.6745, 1.2816, 1.6449])  # normal scores of QUANTILES
+BENCH_WINDOW = 365  # daily SOL returns the AR(1) benchmark is fitted on
+BENCH_ALT_WINDOWS: tuple[int | None, ...] = (730, None)  # also fitted and published; None = since 2020
+BENCH_VER = f"ar1-{BENCH_WINDOW}d"
+BETA_VER = "beta-line-v1"  # the share-price model the dashboard publishes (Stage B)
 CHRONOS_WEIGHT = 0.5  # in the quantile average with the beta line
 LGBM_PARAMS = {
     "objective": "quantile", "n_estimators": 400, "learning_rate": 0.03, "num_leaves": 15, "min_child_samples": 200,
@@ -262,6 +270,105 @@ def sol_paths(
     )
 
 
+def ar1_fit(sol: pd.Series, window: int | None = BENCH_WINDOW) -> dict[str, Any]:
+    """OLS of the daily SOL log return on the previous day's, over the last `window` returns
+    (all of them when None): r_t = c + phi r_{t-1} + e_t."""
+    r = np.log(sol.dropna()).diff().dropna()
+    if window is not None:
+        r = r.tail(window + 1)  # window regressions need one more return for the first lag
+    y, x = r.to_numpy()[1:], r.to_numpy()[:-1]
+    X = np.column_stack([np.ones_like(x), x])
+    b, *_ = np.linalg.lstsq(X, y, rcond=None)
+    e = y - X @ b
+    s2 = float(e @ e / (len(y) - 2))
+    se = np.sqrt(np.diag(s2 * np.linalg.inv(X.T @ X)))
+    return {
+        "c": float(b[0]), "phi": float(b[1]), "c_se": float(se[0]), "phi_se": float(se[1]),
+        "sigma": math.sqrt(s2), "n": len(y), "last_r": float(r.iloc[-1]),
+        "from": str(r.index[1].date()), "to": str(r.index[-1].date()),
+    }  # fmt: skip
+
+
+def ar1_path(fit: dict[str, Any], days: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Mean and standard deviation of ln(S_{t+k} / S_t) at each calendar-day offset k in `days`,
+    iterating the fitted AR(1) from the last observed return. A shock j days ahead reaches
+    day k with weight (1 - phi^(k-j+1)) / (1 - phi)."""
+    c, phi, sigma = fit["c"], fit["phi"], fit["sigma"]
+    kmax = int(np.max(days))
+    mean = np.empty(kmax)
+    r, total = fit["last_r"], 0.0
+    for j in range(kmax):
+        r = c + phi * r
+        total += r
+        mean[j] = total
+
+    def weight(n: int) -> float:
+        return float(n) if abs(1 - phi) < 1e-9 else (1 - phi**n) / (1 - phi)
+
+    sd = np.array(
+        [sigma * math.sqrt(sum(weight(k - j + 1) ** 2 for j in range(1, k + 1))) for k in range(1, kmax + 1)]
+    )
+    idx = np.asarray(days, dtype=int) - 1
+    return mean[idx], sd[idx]
+
+
+def benchmark_paths(sol: pd.Series, origin: dt.date) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """The SOL benchmark from `origin` over the next HORIZON business days (q10/q50/q90 of
+    ln(S_h / S_origin), q50 being the AR(1) mean) and its fit. Uses daily prices up to 00:00
+    UTC of the origin's day, which the market knew at that session's close. The same
+    projection from BENCH_ALT_WINDOWS is returned under "windows"."""
+    hist = sol.loc[: pd.Timestamp(origin)]
+    dates = future_business_days(origin)
+    k = np.array([(d.date() - origin).days for d in dates])
+    fit = ar1_fit(hist)
+    mean, sd = ar1_path(fit, k)
+    paths = pd.DataFrame({
+        "target_date": [d.date() for d in dates],
+        "q10": mean + Z[0.1] * sd,
+        "q50": mean,
+        "q90": mean + Z[0.9] * sd,
+    })  # fmt: skip
+    windows = {}
+    for w in (BENCH_WINDOW, *BENCH_ALT_WINDOWS):
+        f = fit if w == BENCH_WINDOW else ar1_fit(hist, w)
+        end = ar1_path(f, k[-1:])[0][0]
+        windows["all" if w is None else str(w)] = {
+            "phi": f["phi"], "phi_se": f["phi_se"], "c": f["c"], "from": f["from"], "n": f["n"],
+            "move": math.exp(end) - 1,
+        }  # fmt: skip
+    meta = {**fit, "window": BENCH_WINDOW, "horizon_days": int(k[-1]), "move": float(math.exp(mean[-1]) - 1)}
+    return paths, {**meta, "windows": windows}
+
+
+def run_benchmark_stage(conn: psycopg.Connection, origin: dt.date) -> dict[str, Any]:
+    """Fit and store the SOL benchmark for `origin` once (append-only, like the other stages)."""
+    if load_paths(conn, origin, BENCH_VER) is not None:
+        return {"status": "exists (append-only)"}
+    paths, fit = benchmark_paths(load_daily(conn)["sol"], origin)
+    run_id = uuid.uuid4()
+    config = {
+        "model": "AR(1) on daily SOL log returns, OLS", "window": BENCH_WINDOW,
+        "alt_windows": [w or "all" for w in BENCH_ALT_WINDOWS], "horizon": HORIZON,
+    }  # fmt: skip
+    with alive(conn) as db:
+        db.execute(
+            """INSERT INTO ml.model_runs (model_run_id, origin, stage, model_ver, config, metrics)
+               VALUES (%s, %s, 'sol_benchmark', %s, %s, %s)""",
+            (run_id, origin, BENCH_VER, Jsonb(config), Jsonb(fit)),
+        )
+        with db.cursor() as cur:
+            cur.executemany(
+                """INSERT INTO ml.cov_forecasts (origin, variable, horizon, model_ver, target_date, q10, q50, q90,
+                                                 method, model_run_id)
+                   VALUES (%s, 'sol_log_return', %s, %s, %s, %s, %s, %s, 'ar1', %s) ON CONFLICT DO NOTHING""",
+                [
+                    (origin, h + 1, BENCH_VER, r.target_date, r.q10, r.q50, r.q90, run_id)
+                    for h, r in enumerate(paths.itertuples())
+                ],
+            )
+    return {"status": "published", "move": fit["move"], "phi": fit["phi"], "phi_se": fit["phi_se"]}
+
+
 # -------------------------------------------------------- Stage B: DAT prices
 
 
@@ -390,9 +497,11 @@ def read_grid(move: float, moves: np.ndarray, quantiles: np.ndarray) -> tuple[np
     return np.sort(q[i - 1] + w * (q[i] - q[i - 1])), bool(move < m[0] or move > m[-1])
 
 
-def scenarios(paths: pd.DataFrame) -> dict[str, np.ndarray]:
-    """ln(S_h / S_origin) per scenario over the next HORIZON business days."""
-    out = {f"lgbm_q{int(a * 100)}": paths[f"q{int(a * 100)}"].to_numpy() for a in SOL_ALPHAS}
+def scenarios(paths: pd.DataFrame, bench: pd.DataFrame | None = None) -> dict[str, np.ndarray]:
+    """ln(S_h / S_origin) per scenario over the next HORIZON business days: the SOL benchmark's
+    mean path (when given), the LightGBM quantile paths and the straight stress paths."""
+    out = {"benchmark": bench["q50"].to_numpy()} if bench is not None else {}
+    out |= {f"lgbm_q{int(a * 100)}": paths[f"q{int(a * 100)}"].to_numpy() for a in SOL_ALPHAS}
     for x in STRESS:
         out[f"stress_{round(x * 100):+d}"] = stress_path(x)
     return out
@@ -501,47 +610,42 @@ def run_sol_stage(
 
 
 def run_dat_stage(
-    conn: psycopg.Connection, origin: dt.date, paths: pd.DataFrame, pipe=None, model_ver=None
+    conn: psycopg.Connection, origin: dt.date, paths: pd.DataFrame, bench: pd.DataFrame | None
 ) -> dict[str, Any]:
+    """The beta line of each core company along each SOL scenario (BETA_VER). Companies with
+    under 20 sessions of returns have no residual volatility and are left out."""
     dat = load_dat(conn, origin)
-    use_onchain, evidence = onchain_decision(conn)
-    ctx, state = build_context(dat, origin, chain=load_chain(conn) if use_onchain else None)
-    if ctx.empty:
+    ctx, state = build_context(dat, origin)
+    state = {t: s for t, s in state.items() if math.isfinite(s["resid_sd"])}
+    if not state:
         return {"tickers": 0}
-    if pipe is None:
-        pipe, model_ver = load_chronos()
-    if use_onchain:
-        model_ver = f"{model_ver}+onchain"
-    model_ver = f"{model_ver}+beta"  # averaged with the beta line
     run_id = uuid.uuid4()
-    scen = scenarios(paths)
+    scen = scenarios(paths, bench)
+    dates = future_business_days(origin)
     conn.execute(
         """INSERT INTO ml.model_runs (model_run_id, origin, stage, model_ver, config, input_hash)
            VALUES (%s, %s, 'dat_scenarios', %s, %s, %s)""",
-        (run_id, origin, model_ver, Jsonb({"model": CHRONOS_MODEL, "quantiles": QUANTILES, "horizon": HORIZON,
-                                           "scenarios": list(scen), "tickers": sorted(state),
-                                           "combination": {"chronos2": CHRONOS_WEIGHT, "beta_line": 1 - CHRONOS_WEIGHT,
-                                                           "beta": {t: s["beta"] for t, s in state.items()},
-                                                           "resid_sd": {t: s["resid_sd"] for t, s in state.items()}},
-                                           "onchain_covariates": use_onchain, "onchain_evidence": evidence}),
+        (run_id, origin, BETA_VER, Jsonb({"model": "beta line: last price x (SOL ratio)^beta",
+                                          "beta_source": "60-session beta shrunk toward 1 (mart.features_daily)",
+                                          "quantiles": QUANTILES, "horizon": HORIZON, "scenarios": list(scen),
+                                          "benchmark": BENCH_VER if bench is not None else None,
+                                          "tickers": sorted(state),
+                                          "beta": {t: s["beta"] for t, s in state.items()},
+                                          "resid_sd": {t: s["resid_sd"] for t, s in state.items()}}),
          _hash_frame(ctx.drop(columns=["timestamp"]))),
     )  # fmt: skip
     rows = []
     for name, path in scen.items():
-        pred = predict_prices(pipe, ctx, future_frame(ctx, state, origin, path))
-        qcols = sorted((c for c in pred.columns if _is_level(c)), key=float)
-        for ticker, g in pred.groupby("item_id"):
-            s = state[ticker]
-            g = g.sort_values("timestamp")
-            logq = combine(g[qcols].to_numpy(), s, path)
-            for h, (ts, logs) in enumerate(zip(g["timestamp"], logq, strict=True)):
+        for ticker, s in sorted(state.items()):
+            logq = beta_line(s, path)
+            for h, (ts, logs) in enumerate(zip(dates, logq, strict=True)):
                 sol_h = s["sol"] * math.exp(path[h])
                 px = [math.exp(v) for v in logs]
                 if s["shares"] is not None:
                     mnav = [(p * s["shares"] + s["net_debt"]) / (s["holdings"] * sol_h) for p in px]
                 else:
                     mnav = [None] * len(QUANTILES)
-                rows.append((origin, ticker, h + 1, name, model_ver, ts.date(), sol_h, *px, *mnav,
+                rows.append((origin, ticker, h + 1, name, BETA_VER, ts.date(), sol_h, *px, *mnav,
                              s["mnav_basis"], run_id))  # fmt: skip
     with alive(conn) as db, db.cursor() as cur:
         cur.executemany(
@@ -552,7 +656,7 @@ def run_dat_stage(
                ON CONFLICT DO NOTHING""",
             rows,
         )
-    return {"tickers": len(state), "scenarios": len(scen), "rows": len(rows), "model_ver": model_ver}
+    return {"tickers": len(state), "scenarios": len(scen), "rows": len(rows), "model_ver": BETA_VER}
 
 
 def onchain_decision(conn: psycopg.Connection, horizon: int = 20) -> tuple[bool, dict[str, Any]]:
@@ -574,7 +678,8 @@ def onchain_decision(conn: psycopg.Connection, horizon: int = 20) -> tuple[bool,
 
 
 def score_forecasts(conn: psycopg.Connection) -> int:
-    """Score the base scenario once its target session has a close (log-price pinball, 80% coverage)."""
+    """Score the unconditional scenarios once their target session has a close (log-price pinball,
+    80% coverage): the SOL benchmark's path and the LightGBM median path."""
     cur = conn.execute(
         """
         INSERT INTO ml.forecast_scores (origin, ticker, horizon, scenario, model_ver, actual_px, wql, covered_80)
@@ -585,7 +690,7 @@ def score_forecasts(conn: psycopg.Connection) -> int:
                e.close BETWEEN f.px_q10 AND f.px_q90
         FROM ml.dat_forecasts f
         JOIN core.equity_prices_daily e ON e.ticker = f.ticker AND e.session_date = f.target_date
-        WHERE f.scenario = 'lgbm_q50'
+        WHERE f.scenario IN ('benchmark', 'lgbm_q50')
           AND NOT EXISTS (  -- a split between origin and target would need rescaling; skip those
               SELECT 1 FROM core.equity_prices_daily s
               WHERE s.ticker = f.ticker AND s.session_date > f.origin AND s.session_date <= f.target_date
@@ -670,11 +775,11 @@ def score_conditional(conn: psycopg.Connection) -> int:
     return len(out)
 
 
-def load_paths(conn: psycopg.Connection, origin: dt.date) -> pd.DataFrame | None:
+def load_paths(conn: psycopg.Connection, origin: dt.date, model_ver: str = LGBM_VER) -> pd.DataFrame | None:
     rows = conn.execute(
         """SELECT target_date, q10, q50, q90 FROM ml.cov_forecasts
            WHERE origin = %s AND variable = 'sol_log_return' AND model_ver = %s ORDER BY horizon""",
-        (origin, LGBM_VER),
+        (origin, model_ver),
     ).fetchall()
     if len(rows) != HORIZON:
         return None
@@ -684,21 +789,24 @@ def load_paths(conn: psycopg.Connection, origin: dt.date) -> pd.DataFrame | None
 def forecast(conn: psycopg.Connection, origin: dt.date | None = None, stage: str = "sol") -> dict[str, Any]:
     """Run one stage. LightGBM and torch each ship an OpenMP runtime that clash on macOS, so
     `datrisk forecast` runs the `sol` and `dat` stages in separate processes; `dat` reads the
-    SOL paths that `sol` stored in ml.cov_forecasts."""
+    SOL paths that `sol` stored in ml.cov_forecasts. The benchmark is checked on its own, so an
+    origin whose LightGBM paths already exist still gets one."""
     origin = origin or _latest_origin(conn)
     out: dict[str, Any] = {"origin": str(origin), "stage": stage}
     if stage == "sol":
+        bench = run_benchmark_stage(conn, origin)
         if load_paths(conn, origin) is not None:
-            return {**out, "status": "exists (append-only)"}
+            return {**out, "status": "exists (append-only)", "benchmark": bench}
         _, cv, _ = run_sol_stage(conn, origin)
-        return {**out, "status": "published", "sol_cv": cv}
+        return {**out, "status": "published", "sol_cv": cv, "benchmark": bench}
     paths = load_paths(conn, origin)
     if paths is None:
         return {**out, "status": "missing SOL paths; run the sol stage first"}
+    bench = load_paths(conn, origin, BENCH_VER)
     scored = score_forecasts(conn) + score_conditional(conn)
     done = conn.execute(
-        "SELECT count(*) FROM ml.dat_forecasts WHERE origin = %s AND scenario = 'lgbm_q50'", (origin,)
+        "SELECT count(*) FROM ml.dat_forecasts WHERE origin = %s AND model_ver = %s", (origin, BETA_VER)
     ).fetchone()[0]
     if done:
         return {**out, "status": "exists (append-only)", "scored": scored}
-    return {**out, "status": "published", "dat": run_dat_stage(conn, origin, paths), "scored": scored}
+    return {**out, "status": "published", "dat": run_dat_stage(conn, origin, paths, bench), "scored": scored}

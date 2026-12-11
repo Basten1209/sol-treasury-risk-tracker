@@ -9,7 +9,7 @@ For each company it builds daily time series of:
 - **Sensitivity**: rolling β of the stock against SOL at the US close, with its 95% interval, next to the β the balance sheet implies (EV ÷ market cap).
 - **Dilution vs. accumulation**: SOL per share over time, restated across splits.
 
-It also shows how each company's share price and mNAV may move under SOL price scenarios (Chronos-2 averaged with a β line, conditioned on ten SOL paths), whether the DFDVx price on Solana anticipates DFDV's Monday open, and publishes the tests that say how far to trust each of these.
+It also shows where each company's share price goes if SOL keeps its last year's drift (an AR(1) benchmark of SOL, stated as an assumption) and under fixed SOL moves, through one line: price × (SOL ratio)^β, whether the DFDVx price on Solana anticipates DFDV's Monday open, and publishes the tests that say how far to trust each of these.
 
 > **Live: https://sol-treasury-risk-tracker.vercel.app** · Status (2026-12-07): running in production. GitHub Actions ingests on a schedule into Neon PostgreSQL (hourly DEX candles, crypto twice a day, the full close-of-day build with SEC filings and forecasts on weekdays, the backtest and a backup on Sundays), and the dashboard on Vercel reads it with a read-only role. Setup is in [`deploy/README.md`](deploy/README.md).
 > The implementation plan (in Korean) is at [`docs/implementation-plan.md`](docs/implementation-plan.md); measured API formats are in [`docs/coingecko-api-catalog.md`](docs/coingecko-api-catalog.md).
@@ -31,10 +31,10 @@ It also shows how each company's share price and mNAV may move under SOL price s
 | Layer | Choice |
 |---|---|
 | Sources | CoinGecko API (public treasury holdings and transactions, SOL and BTC market data, Solana onchain pools), Solana RPC (LST stake pools), SEC EDGAR XBRL (balance sheets, crypto-asset cost and SOL counts) and filings, Yahoo Finance equity prices and share counts, DefiLlama (Solana network activity) |
-| Batch pipeline | Python (`datrisk` CLI) on a GitHub Actions schedule ([`pipeline.yml`](.github/workflows/pipeline.yml)): ingest → ETL → SQL metrics, validation and a quality gate → LightGBM → Chronos-2 → publish |
+| Batch pipeline | Python (`datrisk` CLI) on a GitHub Actions schedule ([`pipeline.yml`](.github/workflows/pipeline.yml)): ingest → ETL → SQL metrics, validation and a quality gate → SOL benchmark (AR(1)) and LightGBM → β line per SOL path → publish |
 | Intraday prices | Scheduled jobs store 5-minute SOL prices (last 24 hours, twice a day) and 1-minute OHLCV for the SOL/USDC and DFDVx/SOL pools (hourly). An optional local collector samples the SOL spot price every minute |
 | Storage | One PostgreSQL database: raw API payloads as JSONB (`raw`), run logs (`ops`), normalized data (`core`), metrics (`mart`), forecasts and scores (`ml`) |
-| Dashboard | Next.js 16 ([`web/`](web/)). Server components read PostgreSQL with a read-only role and cache for 5 minutes; charts are server-data SVG in the page's own colors; live prices come through a server-side CoinGecko proxy |
+| Dashboard | Next.js 16 ([`web/`](web/)). Server components read PostgreSQL with a read-only role and cache for 5 minutes; components are shadcn/ui (neutral theme, base-nova) and charts are SVG drawn from the data in the theme's tokens; live prices come through a server-side CoinGecko proxy |
 
 Point-in-time correctness: every input carries the time the market could know it (the session after an announcement or filing; a quarter-end balance at the filing that reports it; a balance sheet as first filed), and metrics for a session use only inputs available by that session's close.
 
@@ -85,9 +85,12 @@ A constant β of 1 predicts next quarter's β better than the measured β (mean 
 
 ## Forecasts and how far to trust them
 
-LightGBM quantile models of SOL, with and without Solana network activity, are cross-validated against a random walk per quantile and used only where they win (on 2026-12-07 the random walk won all three quantiles, and the dashboard says so). Each core company's share price is then forecast under ten SOL paths: Chronos-2's quantiles averaged with a β line (last price + shrunk β × the SOL path, with a band from the residual volatility).
+The dashboard answers "where does the price go?" in two steps, each with the evidence beside it.
 
-The average came out of `datrisk experiment` ([`pipeline/datrisk/experiments.py`](pipeline/datrisk/experiments.py)), which scores 29 Chronos-2 setups on 26 origins with the SOL path known: dropping each covariate, adding network activity in several forms, and switching the target from the log price to the daily return or to the excess return over β × SOL. At 20 sessions none beat the plain β line, which beat Chronos-2 alone by 14% (block-bootstrap interval below zero); their average is within noise of the line at 20 sessions and best at 10, so the dashboard publishes the average.
+1. **A stated SOL path.** An AR(1) of the daily SOL log return on the previous day's, fitted by OLS on the last 365 daily returns and iterated 20 sessions ahead (`forecast.benchmark_paths`, stored as `ar1-365d` in `ml.cov_forecasts` with its fit in `ml.model_runs`). Its lag coefficient is close to zero (+0.02 ± 0.10 on 2026-12-07), so the path is in effect the last year's drift: −5.6% over 20 sessions on 2026-12-07, against −5.2% fitted on two years and +4.6% since 2020. Because the window alone can flip its sign, the dashboard calls it a benchmark, draws SOL ±20% beside it and publishes the three windows on the Methodology page. LightGBM quantile models of SOL, with and without Solana network activity, are still cross-validated against a random walk (on 2026-12-07 the random walk won all three quantiles); they feed the composite-score validation, not the display.
+2. **The share price along it.** Each core company's share price follows every SOL path (the benchmark, the LightGBM quantile paths and seven straight stress paths) through a β line: last price × (SOL ratio)^β, β being the 60-session β shrunk toward 1, with a band from the residual volatility (`forecast.run_dat_stage`, `beta-line-v1`). The dashboard draws the median only.
+
+The line replaced Chronos-2 averaged with the line (published until 2026-12-08). That average came out of `datrisk experiment` ([`pipeline/datrisk/experiments.py`](pipeline/datrisk/experiments.py)), which scores 29 Chronos-2 setups on 26 origins with the SOL path known: dropping each covariate, adding network activity in several forms, and switching the target from the log price to the daily return or to the excess return over β × SOL. At 20 sessions none beat the plain β line, which beat Chronos-2 alone by 14% (block-bootstrap interval below zero); their average was within noise of the line at 20 sessions and best at 10. The dashboard now publishes the line alone: it is as accurate at the 20-session horizon it shows, and every input of it (the price, β and the SOL path) is on the page.
 
 The weekly backtest ([`pipeline/datrisk/backtest.py`](pipeline/datrisk/backtest.py)) scores eleven variants on 26 origins (to 2026-12-07):
 
@@ -97,9 +100,10 @@ The weekly backtest ([`pipeline/datrisk/backtest.py`](pipeline/datrisk/backtest.
 | Chronos-2 without SOL (best of three) | 0.0736 | 71% |
 | Chronos-2 given the SOL path that happened | 0.0379 | 83% |
 | Average with the β line, same path | 0.0331 | 87% |
+| β line alone, same path | 0.0318 | 88% |
 | **The published stress grid, read at the SOL move that happened** | **0.0327** | **87%** |
 
-The last row is the display itself: seven straight SOL paths, read between the two nearest at the move that occurred. Each column of the stress table also carries how often SOL has ended four weeks that far from its start at today's volatility (on 2026-12-07, 5% of windows for −40% and 16% for +40%), so the grid is not read as seven equally likely outcomes. It is as accurate as giving the model SOL's actual day-by-day path, so the scenario grid loses nothing by drawing straight lines, and it halves the random walk's error. Without knowing SOL nothing beats the random walk, which is why the dashboard shows forecasts per scenario and never a price target. The backtest also stores where outcomes fell among the forecast quantiles (the 80% range is slightly wide; outcomes above the 75th percentile are rarer than forecast), and every published forecast is scored the same way once its target session closes (`ml.conditional_scores`).
+These figures are from the backtest of 2026-12-08, when the published grid was still the average; from the next weekly run the `grid` variant is the β line on the straight paths, and a twelfth variant, `benchmark`, scores the β line along the AR(1) benchmark (SOL unknown). The last row is the display itself: seven straight SOL paths, read between the two nearest at the move that occurred. Each column of the stress table also carries how often SOL has ended four weeks that far from its start at today's volatility (on 2026-12-07, 5% of windows for −40% and 16% for +40%), so the grid is not read as seven equally likely outcomes. It is as accurate as giving the model SOL's actual day-by-day path, so the scenario grid loses nothing by drawing straight lines, and it halves the random walk's error. Without knowing SOL nothing beats the random walk, which is why the dashboard shows forecasts per scenario and never a price target. The backtest also stores where outcomes fell among the forecast quantiles (the 80% range is slightly wide; outcomes above the 75th percentile are rarer than forecast), and every published forecast is scored the same way once its target session closes (`ml.conditional_scores`).
 
 ## Data corrections found by QA (2026-12-08)
 
@@ -129,7 +133,7 @@ uv sync --extra ml                # add the ml extra for forecasts (torch, Chron
 uv run datrisk migrate            # apply db/migrations
 uv run datrisk ingest --backfill  # full history from all sources (about 100 requests, 1 minute)
 uv run datrisk build              # as-of rules, SQL metrics and risk scores, quality gate, publish
-uv run datrisk forecast           # SOL quantile paths, then Chronos-2 scenarios (downloads the model once)
+uv run datrisk forecast           # SOL benchmark and quantile paths, then the β line along each SOL path
 uv run datrisk build              # risk scores pick up the forecast
 uv run datrisk backtest           # optional: 26 weekly origins, eleven variants
 uv run datrisk experiment         # optional: covariate, transform and target ablations (about 30 minutes)

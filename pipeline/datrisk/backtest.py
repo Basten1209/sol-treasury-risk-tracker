@@ -17,18 +17,22 @@ Variants, all on the split-adjusted log share price:
   9 beta_line     last price + shrunk beta x the SOL path that happened, normal residual band
  10 blend         the quantile average of 5 and 9: what production publishes
                   (forecast.combine), with the SOL path known
- 11 grid          what the dashboard actually shows: the published model run on the seven
-                  straight stress paths, read at the SOL move that happened (forecast.read_grid).
-                  The gap to 10 is the cost of drawing SOL's path as a straight line and of
-                  reading between scenarios; live forecasts are scored the same way
-                  (forecast.score_conditional)
+ 11 grid          what the dashboard actually shows: the published beta line (forecast.BETA_VER)
+                  on the seven straight stress paths, read at the SOL move that happened
+                  (forecast.read_grid). The gap to 9 is the cost of drawing SOL's path as a
+                  straight line and of reading between scenarios; live forecasts are scored the
+                  same way (forecast.score_conditional)
+ 12 benchmark     the beta line along the SOL benchmark fitted at the origin (AR(1) on the last
+                  year of daily SOL returns, forecast.benchmark_paths): the dashboard's "if SOL
+                  keeps going as it has" line, scored as an unconditional forecast
 
 Besides the loss and the 80% coverage, each variant's probability-integral-transform counts
 are stored (ml.model_runs.metrics): how often the outcome fell in each of the eight intervals
 the seven quantiles cut. Calibrated quantiles put 5, 5, 15, 25, 25, 15, 5 and 5% there.
 
 The gap between 4 and 5 is the cost of not knowing SOL, which is why the
-dashboard shows forecasts per SOL scenario rather than one number.
+dashboard shows the share price along stated SOL paths (12 and the stress grid)
+rather than as one forecast.
 Each origin only sees data available at that origin's close.
 """
 
@@ -50,13 +54,14 @@ from datrisk.forecast import (
     QUANTILES,
     STRESS,
     _is_level,
+    benchmark_paths,
     beta_line,
     build_context,
     chain_covariates,
-    combine,
     future_frame,
     load_chain,
     load_chronos,
+    load_daily,
     load_dat,
     onchain_decision,
     predict_prices,
@@ -77,6 +82,7 @@ VARIANTS = (
     "beta_line",
     "blend",
     "grid",
+    "benchmark",
 )
 PIT_EXPECTED = (0.05, 0.05, 0.15, 0.25, 0.25, 0.15, 0.05, 0.05)  # shares between the 7 quantiles
 EVAL_HORIZONS = (5, 10, 20)
@@ -110,6 +116,7 @@ def backtest(conn: psycopg.Connection, n_origins: int = 26, step: int = 5) -> di
     usable = sessions[: len(sessions) - HORIZON]
     origins = usable[::-1][::step][:n_origins][::-1]
     dat_all = load_dat(conn, sessions[-1])
+    sol_daily = load_daily(conn)["sol"]
     chain = load_chain(conn)
     # what production would publish today: with network activity only if the last backtest favoured it
     with_activity, _ = onchain_decision(conn)
@@ -141,13 +148,7 @@ def backtest(conn: psycopg.Connection, n_origins: int = 26, step: int = 5) -> di
             oracle_frames.append(future_frame(ctx[ctx["item_id"] == t], state, origin, path))
         oracle_future = pd.concat(oracle_frames, ignore_index=True)
         preds["oracle"] = predict_prices(pipe, ctx, oracle_future)
-        # the published scenarios at this origin: Chronos-2 on each straight stress path, with the
-        # covariates production uses
-        published = full if with_activity and onchain else ctx
-        stress_preds = {
-            x: predict_prices(pipe, published, future_frame(published, state, origin, stress_path(x)))
-            for x in STRESS
-        }
+        bench_path = benchmark_paths(sol_daily, origin)[0]["q50"].to_numpy()
         if onchain:
             preds["past_cov_onchain"] = predict_prices(
                 pipe, full.drop(columns=["log_sol", "log_cost_ratio"]), None
@@ -171,10 +172,7 @@ def backtest(conn: psycopg.Connection, n_origins: int = 26, step: int = 5) -> di
             naive_mae = r.abs().mean()  # in-sample one-step naive error, for MASE
             stress_q = {}  # stress level -> horizon x 7 log-price quantiles, as published
             if np.isfinite(state[t]["resid_sd"]):
-                for x, pred in stress_preds.items():
-                    g = pred[pred["item_id"] == t].sort_values("timestamp")
-                    qcols = sorted((c for c in g.columns if _is_level(c)), key=float)
-                    stress_q[x] = combine(g[qcols].to_numpy(), state[t], stress_path(x))
+                stress_q = {x: beta_line(state[t], stress_path(x)) for x in STRESS}
             for h in EVAL_HORIZONS:
                 target_date = dates[h - 1]
                 y = px_actual[t].get(target_date)
@@ -194,6 +192,7 @@ def backtest(conn: psycopg.Connection, n_origins: int = 26, step: int = 5) -> di
                         else qsets["oracle"]
                     )
                     qsets["blend"] = CHRONOS_WEIGHT * chronos + (1 - CHRONOS_WEIGHT) * qsets["beta_line"]
+                    qsets["benchmark"] = beta_line(state[t], bench_path)[h - 1]
                 outside = None
                 if stress_q:
                     moves = np.array([stress_path(x)[h - 1] for x in stress_q])

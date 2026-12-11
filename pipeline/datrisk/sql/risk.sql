@@ -29,9 +29,9 @@ FROM (
            mart.band_score(1 - fc.px_q50 / f.close::float8, 0.10, 0.40) AS sf
     FROM mart.features_daily f
     LEFT JOIN LATERAL (
-        SELECT px_q50 FROM ml.dat_forecasts d
+        SELECT d.px_q50 FROM ml.dat_forecasts d JOIN ml.model_runs r USING (model_run_id)
         WHERE d.ticker = f.ticker AND d.origin = f.session_date AND d.scenario = 'lgbm_q10' AND d.horizon = 20
-        ORDER BY d.model_ver DESC LIMIT 1
+        ORDER BY r.created_at DESC LIMIT 1  -- the run the dashboard showed (the latest for the origin)
     ) fc ON true
     WHERE holdings > 0  -- no SOL, no treasury risk to score (e.g. SKYA after its 2026-10 sale)
 ) s;
