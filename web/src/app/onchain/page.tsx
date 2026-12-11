@@ -3,7 +3,7 @@ import Link from "next/link";
 import { NoData } from "@/components/no-data";
 import { LineChart } from "@/components/chart";
 import { ScatterPlot } from "@/components/static-charts";
-import { Card, Stat } from "@/components/ui";
+import { Card, Stat } from "@/components/kit";
 import { getOnchain } from "@/lib/data";
 import { pct, usd, usdCompact } from "@/lib/format";
 
@@ -33,7 +33,7 @@ export default async function OnchainPage() {
     <div className="space-y-6">
       <section className="space-y-2">
         <h1 className="text-[26px] font-semibold leading-tight tracking-tight">Onchain: Solana</h1>
-        <p className="max-w-3xl text-sm text-muted">
+        <p className="max-w-3xl text-sm text-muted-foreground">
           Treasury companies also live on Solana. DFDVx is a tokenized DFDV share that trades around the clock on Solana DEXes,
           so it prices the stock while Nasdaq is closed. dfdvSOL and fwdSOL are liquid staking tokens issued with DeFi
           Development and Forward Industries; their SOL value is read directly from the stake pool accounts over Solana RPC.
@@ -54,20 +54,20 @@ export default async function OnchainPage() {
             log
             series={[
               { name: "DFDV on Nasdaq", color: "--foreground", points: xstock.equity },
-              { name: "DFDVx onchain", color: "--accent", points: xstock.daily, width: 1.5 },
+              { name: "DFDVx onchain", color: "--sol", points: xstock.daily, width: 1.5 },
             ]}
           />
         </Card>
         <Card title="DFDVx, hourly (30 days)" subtitle="Trades on weekends and overnight; gaps are hours with no trade. Pool liquidity is thin, so single trades move it.">
-          <LineChart intraday format="usd" series={[{ name: "DFDVx hourly close", color: "--accent", points: xstock.hourly, width: 1.5 }]} />
+          <LineChart intraday format="usd" series={[{ name: "DFDVx hourly close", color: "--sol", points: xstock.hourly, width: 1.5 }]} />
         </Card>
         <Card title="SOL/USDC, 1-minute (last 24 hours)" subtitle="Orca pool candles, the minute-level SOL price used instead of an always-on collector">
-          <LineChart intraday format="usd" series={[{ name: "SOL (DEX)", color: "--accent-2", points: solMinute, width: 1.5 }]} />
+          <LineChart intraday format="usd" series={[{ name: "SOL (DEX)", color: "--chart-2", points: solMinute, width: 1.5 }]} />
         </Card>
         <Card title="Treasury liquid staking tokens" subtitle="total_lamports ÷ pool_token_supply from each stake pool account">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-border text-left text-xs text-muted">
+              <tr className="border-b border-border text-left text-xs text-muted-foreground">
                 <th className="py-2 font-medium">Token</th>
                 <th className="font-medium">Company</th>
                 <th className="text-right font-medium">SOL per token</th>
@@ -85,19 +85,19 @@ export default async function OnchainPage() {
                   </td>
                   <td>{l.ticker}</td>
                   <td className="text-right font-medium">{l.rate.toFixed(6)}</td>
-                  <td className="text-right text-muted">{l.epoch}</td>
+                  <td className="text-right text-muted-foreground">{l.epoch}</td>
                   <td className="text-right" title="annualized change of the exchange rate since the first observation">
                     {(() => {
                       const y = yieldOf(l.ticker);
                       if (y?.apy != null) return `${pct(y.apy, 1, false)} / yr`;
-                      return <span className="text-xs text-muted">{y ? `${y.epochs} epoch so far` : "–"}</span>;
+                      return <span className="text-xs text-muted-foreground">{y ? `${y.epochs} epoch so far` : "–"}</span>;
                     })()}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
-          <p className="mt-3 text-xs text-muted">
+          <p className="mt-3 text-xs text-muted-foreground">
             The rate rises as staking rewards accrue; its growth is the treasury&apos;s staking yield, shown once two epochs (about
             four days) have been observed. CoinGecko&apos;s aggregated
             dfdvSOL price has not updated since 2026-10-19 and DEX trading is too thin, so prices are not used for this.
@@ -119,8 +119,8 @@ export default async function OnchainPage() {
             ] as const
           ).map(([k, label, format]) => (
             <div key={k}>
-              <div className="mb-1 text-xs text-muted">{label}</div>
-              <LineChart format={format} height={150} series={[{ name: label, color: "--accent-2", points: activity[k] ?? [], width: 1.5 }]} />
+              <div className="mb-1 text-xs text-muted-foreground">{label}</div>
+              <LineChart format={format} height={150} series={[{ name: label, color: "--chart-2", points: activity[k] ?? [], width: 1.5 }]} />
             </div>
           ))}
         </div>
@@ -150,12 +150,12 @@ export default async function OnchainPage() {
         subtitle="For each market closure of three days or more: DFDVx's move on Solana from the Friday close to the last hour before the open, against DFDV's opening gap on Nasdaq. Predictions are out of sample: each is fitted on earlier closures only."
       >
         {live && (
-          <div className="mb-4 rounded-lg border border-accent/40 bg-accent/5 p-3 text-sm">
+          <div className="mb-4 rounded-lg border border-sol/40 bg-sol/5 p-3 text-sm">
             <div className="font-medium">
               Closure after the {live.last_session} close · next session {live.next_session}
-              {live.dfdvx_ts && <span className="font-normal text-muted"> · DFDVx as of {live.dfdvx_ts.slice(0, 16)} UTC</span>}
+              {live.dfdvx_ts && <span className="font-normal text-muted-foreground"> · DFDVx as of {live.dfdvx_ts.slice(0, 16)} UTC</span>}
             </div>
-            <div className="mt-1 text-muted">
+            <div className="mt-1 text-muted-foreground">
               DFDVx {lg(live.dfdvx_move)} and SOL {lg(live.sol_move)} since the close (β60 {live.beta.toFixed(2)}).{" "}
               {live.implied_open != null ? (
                 <>
@@ -177,7 +177,7 @@ export default async function OnchainPage() {
                 xLabel="β × SOL's move while Nasdaq was closed"
                 yLabel="DFDV opening gap"
               />
-              <figcaption className="mt-1 text-xs text-muted">
+              <figcaption className="mt-1 text-xs text-muted-foreground">
                 SOL explains the gap: the points follow the diagonal. Each dot is one closure.
               </figcaption>
             </figure>
@@ -191,7 +191,7 @@ export default async function OnchainPage() {
                 xLabel="DFDVx's move beyond β × SOL"
                 yLabel="gap beyond β × SOL"
               />
-              <figcaption className="mt-1 text-xs text-muted">
+              <figcaption className="mt-1 text-xs text-muted-foreground">
                 What DFDVx adds: if the token knew more than SOL, these points would slope up. They do not, at this sample size.
               </figcaption>
             </figure>
@@ -217,21 +217,21 @@ export default async function OnchainPage() {
                   : "At this sample size DFDVx adds nothing measurable beyond SOL: its weekend price helps mainly because it tracks SOL."}
               </p>
               {ws.out_of_sample && (
-                <p className="text-muted">
+                <p className="text-muted-foreground">
                   Out of sample ({ws.out_of_sample.n} closures), the mean absolute error of the gap is{" "}
                   {pct(ws.out_of_sample.mae_model, 1, false)} for the model, {pct(ws.out_of_sample.mae_beta_x_sol, 1, false)} for β × SOL
                   alone and {pct(ws.out_of_sample.mae_zero, 1, false)} for no change; {pct(ws.out_of_sample.coverage_90, 0, false)} of
                   gaps fell inside the 90% range.
                 </p>
               )}
-              <p className="text-xs text-muted">
+              <p className="text-xs text-muted-foreground">
                 Thin market: the median DFDVx volume over a closure is {usdCompact(ws.median_volume_usd ?? null)}.
               </p>
             </div>
             <div className="-mx-4 overflow-x-auto sm:mx-0">
               <table className="w-full min-w-[30rem] text-sm">
                 <thead>
-                  <tr className="border-b border-border text-left text-xs text-muted">
+                  <tr className="border-b border-border text-left text-xs text-muted-foreground">
                     <th className="py-2 pl-4 pr-2 font-medium sm:pl-0">Closure</th>
                     <th className="px-2 text-right font-medium">DFDVx</th>
                     <th className="px-2 text-right font-medium">β × SOL</th>
@@ -246,8 +246,8 @@ export default async function OnchainPage() {
                         {w.last_session.slice(5)} → {w.next_session?.slice(5)}
                       </td>
                       <td className="px-2 text-right">{lg(w.dfdvx_move)}</td>
-                      <td className="px-2 text-right text-muted">{lg(w.beta * w.sol_move)}</td>
-                      <td className="px-2 text-right">{w.pred_gap == null ? <span className="text-xs text-muted">training</span> : lg(w.pred_gap)}</td>
+                      <td className="px-2 text-right text-muted-foreground">{lg(w.beta * w.sol_move)}</td>
+                      <td className="px-2 text-right">{w.pred_gap == null ? <span className="text-xs text-muted-foreground">training</span> : lg(w.pred_gap)}</td>
                       <td className="px-2 pr-4 text-right font-medium sm:pr-0">{lg(w.actual_gap)}</td>
                     </tr>
                   ))}

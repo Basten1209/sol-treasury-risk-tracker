@@ -3,7 +3,7 @@ import Link from "next/link";
 import { ExperimentTables } from "@/components/experiments";
 import { NoData } from "@/components/no-data";
 import { BarRows, Flow, ForestPlot, ShareBars, XYChart, type ForestRow } from "@/components/static-charts";
-import { Card, Chip } from "@/components/ui";
+import { Card, Chip } from "@/components/kit";
 import { getMethodology, type Build, type ConditionalScore, type ValidationRow } from "@/lib/data";
 import { bandLabel, leadValuation, valuationEvidence } from "@/lib/evidence";
 import { ageText, dateText, money, num, pct, rhoText, usd } from "@/lib/format";
@@ -21,6 +21,7 @@ const TOC: [string, string][] = [
   ["#drawdowns", "mNAV and later drawdowns"],
   ["#cover-risk", "Reaching the cover price"],
   ["#backtest", "Forecast accuracy"],
+  ["#sol-benchmark", "SOL benchmark"],
   ["#experiments", "Experiments"],
   ["#track-record", "Live track record"],
   ["#data-quality", "Data quality"],
@@ -38,6 +39,7 @@ const VARIANT_LABEL: Record<string, string> = {
   beta_line: "β line: last price + β × the SOL path",
   blend: "Average of Chronos-2 and the β line, SOL path known",
   grid: "Published stress grid, read at the SOL move that happened",
+  benchmark: "β line along the SOL benchmark (AR(1), last year)",
 };
 /** Variants that know how SOL moved; the rest forecast without it. */
 const KNOWS_SOL = new Set(["oracle", "oracle_onchain", "oracle_onchain_known", "beta_line", "blend", "grid"]);
@@ -174,7 +176,7 @@ function LiveScores({ rows }: { rows: ConditionalScore[] }) {
     <div className="grid gap-6 lg:grid-cols-[1fr_1.6fr]">
       <table className="w-full self-start text-sm">
         <thead>
-          <tr className="border-b border-border text-xs text-muted">
+          <tr className="border-b border-border text-xs text-muted-foreground">
             <th className="py-2 text-left font-medium">Horizon</th>
             <th className="text-right font-medium">Scored</th>
             <th className="text-right font-medium">Loss</th>
@@ -191,7 +193,7 @@ function LiveScores({ rows }: { rows: ConditionalScore[] }) {
                 <td className="py-1.5">{h} sessions</td>
                 <td className="text-right">{g.length}</td>
                 <td className="text-right font-medium">{mean(g.map((r) => r.wql))?.toFixed(4)}</td>
-                <td className="text-right text-muted">{rw?.toFixed(4) ?? "–"}</td>
+                <td className="text-right text-muted-foreground">{rw?.toFixed(4) ?? "–"}</td>
                 <td className="text-right">{pct(mean(g.map((r) => Number(r.covered_80))), 0, false)}</td>
               </tr>
             );
@@ -200,8 +202,8 @@ function LiveScores({ rows }: { rows: ConditionalScore[] }) {
       </table>
       <div className="-mx-4 max-h-80 overflow-auto sm:mx-0">
         <table className="w-full min-w-[34rem] text-sm">
-          <thead className="sticky top-0 bg-surface">
-            <tr className="border-b border-border text-xs text-muted">
+          <thead className="sticky top-0 bg-card">
+            <tr className="border-b border-border text-xs text-muted-foreground">
               <th className="py-2 pl-4 text-left font-medium sm:pl-0">Forecast → target</th>
               <th className="text-left font-medium">Company</th>
               <th className="text-right font-medium">SOL moved</th>
@@ -213,7 +215,7 @@ function LiveScores({ rows }: { rows: ConditionalScore[] }) {
             {rows.slice(0, 40).map((r) => (
               <tr key={`${r.origin}-${r.ticker}-${r.horizon}`} className="border-b border-border/60 whitespace-nowrap last:border-0">
                 <td className="py-1.5 pl-4 sm:pl-0">
-                  {dateText(r.origin, false)} → {dateText(r.target_date, false)} <span className="text-xs text-muted">({r.horizon})</span>
+                  {dateText(r.origin, false)} → {dateText(r.target_date, false)} <span className="text-xs text-muted-foreground">({r.horizon})</span>
                 </td>
                 <td>{r.ticker}</td>
                 <td className="text-right">
@@ -224,7 +226,7 @@ function LiveScores({ rows }: { rows: ConditionalScore[] }) {
                     </span>
                   )}
                 </td>
-                <td className="text-right text-muted">
+                <td className="text-right text-muted-foreground">
                   {money(r.px_q50)} ({money(r.px_q10)}–{money(r.px_q90)})
                 </td>
                 <td className="pr-4 text-right font-medium sm:pr-0">
@@ -256,7 +258,7 @@ function DataQuality({ build }: { build: Build }) {
               <div className="min-w-0">
                 <div>{CHECK_NAME[c.name] ?? c.name.replaceAll("_", " ")}</div>
                 {lines.length > 0 && (
-                  <ul className="mt-0.5 space-y-0.5 text-xs leading-relaxed text-muted">
+                  <ul className="mt-0.5 space-y-0.5 text-xs leading-relaxed text-muted-foreground">
                     {lines.map((l) => (
                       <li key={l} className="break-words">
                         {l}
@@ -270,7 +272,7 @@ function DataQuality({ build }: { build: Build }) {
         })}
       </ul>
       <div>
-        <h3 className="text-xs font-medium uppercase tracking-wide text-muted">Latest data per source</h3>
+        <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Latest data per source</h3>
         <table className="mt-1 w-full text-sm">
           <tbody>
             {Object.entries(build.freshness).map(([k, v]) => {
@@ -278,14 +280,14 @@ function DataQuality({ build }: { build: Build }) {
               return (
                 <tr key={k} className="border-b border-border/60 last:border-0">
                   <td className="py-1.5">{k.replaceAll("_", " ")}</td>
-                  <td className="text-right text-muted">{v ? v.slice(0, 16).replace("T", " ") : "–"}</td>
-                  <td className="w-24 text-right text-xs text-muted">{age == null ? "" : age < 1 ? `${Math.max(0, Math.round(age * 24))} h before` : `${ageText(age)} before`}</td>
+                  <td className="text-right text-muted-foreground">{v ? v.slice(0, 16).replace("T", " ") : "–"}</td>
+                  <td className="w-24 text-right text-xs text-muted-foreground">{age == null ? "" : age < 1 ? `${Math.max(0, Math.round(age * 24))} h before` : `${ageText(age)} before`}</td>
                 </tr>
               );
             })}
           </tbody>
         </table>
-        <p className="mt-2 text-xs text-muted">Age is measured back from the build ({build.finished_at.slice(0, 16)} UTC).</p>
+        <p className="mt-2 text-xs text-muted-foreground">Age is measured back from the build ({build.finished_at.slice(0, 16)} UTC).</p>
       </div>
     </div>
   );
@@ -294,7 +296,7 @@ function DataQuality({ build }: { build: Build }) {
 export default async function MethodologyPage() {
   const data = await getMethodology();
   if (!data) return <NoData />;
-  const { build, solModel, backtest, validation, stats, experiments, conditional } = data;
+  const { build, solModel, benchmark, backtest, validation, stats, experiments, conditional } = data;
   const adoption = stats.risk_adoption as Adoption | undefined;
   const betas = stats.beta_estimators as BetaStats | undefined;
   const costs = ((stats.cost_check as CostCheck[] | undefined) ?? []).filter((c) => c.usable);
@@ -336,13 +338,13 @@ export default async function MethodologyPage() {
     <div className="space-y-6">
       <section className="space-y-3">
         <h1 className="text-[26px] font-semibold leading-tight tracking-tight">Methodology and track record</h1>
-        <p className="max-w-3xl text-sm leading-relaxed text-muted">
+        <p className="max-w-3xl text-sm leading-relaxed text-muted-foreground">
           Where every number comes from, how it is defined, and how far to trust it. Each measure on the dashboard is tested against what
           happened next, and the tests are published here whether or not they came out in its favor.
         </p>
         <nav aria-label="On this page" className="flex flex-wrap gap-1.5 text-xs">
           {TOC.map(([href, label]) => (
-            <a key={href} href={href} className="rounded-full border border-border bg-surface px-2.5 py-1 text-muted hover:border-accent hover:text-foreground">
+            <a key={href} href={href} className="rounded-full border border-border bg-card px-2.5 py-1 text-muted-foreground hover:border-sol hover:text-foreground">
               {label}
             </a>
           ))}
@@ -353,7 +355,7 @@ export default async function MethodologyPage() {
         id="pipeline"
         title="The pipeline"
         subtitle="A scheduled batch pipeline into one PostgreSQL database. Raw responses are kept, so every table downstream can be rebuilt from them."
-        action={build && <span className="text-muted">build for the {dateText(build.as_of_session)} close</span>}
+        action={build && <span className="text-muted-foreground">build for the {dateText(build.as_of_session)} close</span>}
       >
         <Flow
           stages={[
@@ -361,17 +363,17 @@ export default async function MethodologyPage() {
               title: "Sources",
               subtitle: "fetched on a schedule",
               lines: [
-                <>CoinGecko <span className="text-muted">{n("raw.responses/coingecko")}</span></>,
-                <>SEC EDGAR <span className="text-muted">{n("raw.responses/sec")}</span></>,
-                <>Yahoo Finance <span className="text-muted">{n("raw.responses/yfinance")}</span></>,
-                <>DefiLlama <span className="text-muted">{n("raw.responses/defillama")}</span></>,
-                <>Solana RPC <span className="text-muted">{n("raw.responses/solana_rpc")}</span></>,
+                <>CoinGecko <span className="text-muted-foreground">{n("raw.responses/coingecko")}</span></>,
+                <>SEC EDGAR <span className="text-muted-foreground">{n("raw.responses/sec")}</span></>,
+                <>Yahoo Finance <span className="text-muted-foreground">{n("raw.responses/yfinance")}</span></>,
+                <>DefiLlama <span className="text-muted-foreground">{n("raw.responses/defillama")}</span></>,
+                <>Solana RPC <span className="text-muted-foreground">{n("raw.responses/solana_rpc")}</span></>,
               ],
             },
             {
               title: "raw",
               subtitle: "each distinct response, as JSON",
-              lines: [<><strong className="font-semibold">{n("raw.responses")}</strong> payloads</>, <span key="r" className="text-muted">identical responses are stored once; every request is logged</span>],
+              lines: [<><strong className="font-semibold">{n("raw.responses")}</strong> payloads</>, <span key="r" className="text-muted-foreground">identical responses are stored once; every request is logged</span>],
             },
             {
               title: "core",
@@ -409,11 +411,11 @@ export default async function MethodologyPage() {
             {
               title: "Dashboard",
               subtitle: "read-only role, cached 5 minutes",
-              lines: [<>as of {build ? dateText(build.as_of_session) : "–"}</>, <span key="p" className="text-muted">published {build?.finished_at.slice(0, 16)} UTC</span>],
+              lines: [<>as of {build ? dateText(build.as_of_session) : "–"}</>, <span key="p" className="text-muted-foreground">published {build?.finished_at.slice(0, 16)} UTC</span>],
             },
           ]}
         />
-        <div className="mt-4 grid gap-x-8 gap-y-2 text-xs leading-relaxed text-muted md:grid-cols-2">
+        <div className="mt-4 grid gap-x-8 gap-y-2 text-xs leading-relaxed text-muted-foreground md:grid-cols-2">
           <p>
             <strong className="font-medium text-foreground">Schedule.</strong> DEX candles hourly; treasuries, SOL and stake pools twice a day; after
             each US close the equity session, SEC filings, the full build and the forecasts; the backtest weekly. A build that fails a fatal check
@@ -435,7 +437,7 @@ export default async function MethodologyPage() {
                 <tr key={name} className="border-b border-border/60 align-top last:border-0">
                   <td className="py-2 pl-4 pr-3 font-medium whitespace-nowrap sm:pl-0">{name}</td>
                   <td className="py-2 pr-4 font-mono text-xs leading-relaxed">{formula}</td>
-                  <td className="py-2 pr-4 text-muted sm:pr-0">{note}</td>
+                  <td className="py-2 pr-4 text-muted-foreground sm:pr-0">{note}</td>
                 </tr>
               ))}
             </tbody>
@@ -463,17 +465,17 @@ export default async function MethodologyPage() {
         </p>
         <div className="grid gap-6 xl:grid-cols-2">
           <div>
-            <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted">Next 20 sessions</h3>
+            <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Next 20 sessions</h3>
             <ForestPlot rows={forestRows(validation, "maxdd_20")} domain={[-0.8, 0.9]} axisLabel="anticipates drawdowns" width={620} labelWidth={186} textWidth={136} />
           </div>
           <div>
-            <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted">Next 60 sessions</h3>
+            <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted-foreground">Next 60 sessions</h3>
             <ForestPlot rows={forestRows(validation, "maxdd_60")} domain={[-0.8, 0.9]} axisLabel="anticipates drawdowns" width={620} labelWidth={186} textWidth={136} />
           </div>
         </div>
-        <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted">
+        <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted-foreground">
           <span>
-            <span className="text-accent">●</span> passes the rule
+            <span className="text-sol">●</span> passes the rule
           </span>
           <span>
             <span className="text-high">●</span> significantly the wrong way
@@ -482,11 +484,11 @@ export default async function MethodologyPage() {
           <span>○ one company</span>
         </div>
         <details className="mt-4">
-          <summary className="cursor-pointer text-xs font-medium text-accent">Numbers, including the 20-session return in excess of β × SOL</summary>
+          <summary className="cursor-pointer text-xs font-medium text-sol">Numbers, including the 20-session return in excess of β × SOL</summary>
           <div className="-mx-4 mt-2 overflow-x-auto sm:mx-0">
             <table className="w-full min-w-[52rem] text-sm">
               <thead>
-                <tr className="border-b border-border text-xs text-muted">
+                <tr className="border-b border-border text-xs text-muted-foreground">
                   <th className="py-2 pl-4 pr-2 text-left font-medium sm:pl-0">Measure</th>
                   <th className="px-2 text-right font-medium">Max drawdown, 20</th>
                   <th className="px-2 text-right font-medium">Companies ρ &lt; 0</th>
@@ -504,17 +506,17 @@ export default async function MethodologyPage() {
                     <tr key={name} className={`border-b border-border/60 last:border-0 ${a?.passes ? "font-medium" : ""}`}>
                       <td className="py-1.5 pl-4 pr-2 sm:pl-0">{MEASURE_LABEL[name] ?? name}</td>
                       <td className="px-2 text-right">{rhoText(a?.rho, a?.ci_lo, a?.ci_hi)}</td>
-                      <td className="px-2 text-right text-muted">{signs.length ? `${signs.filter((v) => v < 0).length} / ${signs.length}` : "–"}</td>
-                      <td className="px-2 text-right text-muted">{rhoText(g("maxdd_60")?.rho, g("maxdd_60")?.ci_lo, g("maxdd_60")?.ci_hi)}</td>
-                      <td className="px-2 text-right text-muted">{rhoText(g("excess_20")?.rho, g("excess_20")?.ci_lo, g("excess_20")?.ci_hi)}</td>
-                      <td className="px-2 pr-4 text-right text-muted sm:pr-0">{a?.n ?? "–"}</td>
+                      <td className="px-2 text-right text-muted-foreground">{signs.length ? `${signs.filter((v) => v < 0).length} / ${signs.length}` : "–"}</td>
+                      <td className="px-2 text-right text-muted-foreground">{rhoText(g("maxdd_60")?.rho, g("maxdd_60")?.ci_lo, g("maxdd_60")?.ci_hi)}</td>
+                      <td className="px-2 text-right text-muted-foreground">{rhoText(g("excess_20")?.rho, g("excess_20")?.ci_lo, g("excess_20")?.ci_hi)}</td>
+                      <td className="px-2 pr-4 text-right text-muted-foreground sm:pr-0">{a?.n ?? "–"}</td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
-          <ul className="mt-3 grid gap-1 text-xs text-muted sm:grid-cols-2">
+          <ul className="mt-3 grid gap-1 text-xs text-muted-foreground sm:grid-cols-2">
             <li>v1: SOL vs cost 30, β 25, |ln mNAV| 15, SOL per share 15, forecast downside 15</li>
             <li>v2a: solvency 35 (cover price distance), premium 30 (ln mNAV above 1), SOL per share 20, shrunk β 15</li>
             <li>v2b: v2a plus SOL vs cost 20, counted only when the company has net debt</li>
@@ -549,7 +551,7 @@ export default async function MethodologyPage() {
               labelWidth={150}
               textWidth={176}
             />
-            <p className="mt-3 text-xs leading-relaxed text-muted">
+            <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
               Below about 0.75× the later drawdowns were similar; above it they deepened step by step, and the stock fell behind what its β to
               SOL implies, so this is more than SOL falling. The validation above gives the sign of the relation; this gives its size. The sample is one SOL decline, in which even the lowest band lost a fifth within 20 sessions at the
               median, and each band holds only a handful of non-overlapping windows (sessions ÷ 20).
@@ -566,7 +568,7 @@ export default async function MethodologyPage() {
               series={[
                 { name: "SOL fell at least this far", color: "--high", points: curve.d.map((d, i) => [d, curve.down[i]]) },
                 { name: "SOL rose at least this far", color: "--low", points: curve.d.map((d, i) => [d, curve.up[i]]) },
-                { name: "Gaussian random walk: 2Φ(−d)", color: "--muted", points: curve.d.map((d, i) => [d, curve.gaussian[i]]), dashed: true },
+                { name: "Gaussian random walk: 2Φ(−d)", color: "--muted-foreground", points: curve.d.map((d, i) => [d, curve.gaussian[i]]), dashed: true },
               ]}
               marks={cover.companies
                 .filter((c) => c.cover["84"].p != null && c.cover["84"].d <= 4)
@@ -576,7 +578,7 @@ export default async function MethodologyPage() {
               width={600}
               height={250}
             />
-            <p className="mt-3 text-xs leading-relaxed text-muted">
+            <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
               A company above its cover price sits on the red curve (SOL falling to it), one below on the green curve (SOL climbing back). Far from
               the price SOL has moved several times more often than a Gaussian walk would: fat tails and volatility that clusters.
               {cal84?.brier_empirical != null && cal28?.brier_empirical != null && (
@@ -590,10 +592,10 @@ export default async function MethodologyPage() {
             </p>
             {cal28?.bins && (
               <details className="mt-2">
-                <summary className="cursor-pointer text-xs font-medium text-accent">Reliability table</summary>
+                <summary className="cursor-pointer text-xs font-medium text-sol">Reliability table</summary>
                 <table className="mt-2 w-full text-sm">
                   <thead>
-                    <tr className="border-b border-border text-xs text-muted">
+                    <tr className="border-b border-border text-xs text-muted-foreground">
                       <th className="py-1.5 text-left font-medium">Predicted (28 days)</th>
                       <th className="text-right font-medium">Cases</th>
                       <th className="text-right font-medium">Mean predicted</th>
@@ -607,15 +609,15 @@ export default async function MethodologyPage() {
                         <td className="py-1">
                           {pct(b.lo, 0, false)}–{pct(b.hi, 0, false)}
                         </td>
-                        <td className="text-right text-muted">{b.n}</td>
+                        <td className="text-right text-muted-foreground">{b.n}</td>
                         <td className="text-right">{pct(b.predicted, 0, false)}</td>
                         <td className="text-right font-medium">{pct(b.realized, 0, false)}</td>
-                        <td className="text-right text-muted">{pct(b.gaussian, 0, false)}</td>
+                        <td className="text-right text-muted-foreground">{pct(b.gaussian, 0, false)}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
-                <p className="mt-1 text-xs text-muted">
+                <p className="mt-1 text-xs text-muted-foreground">
                   {cal28.n} barrier-days, about {Math.round(cal28.n_eff ?? 0)} non-overlapping windows. The rarest bucket is still under-predicted;
                   only the downward direction is checked.
                 </p>
@@ -630,7 +632,7 @@ export default async function MethodologyPage() {
           <Card title="Which β to trust" subtitle={`Mean absolute error against the β realized over the next ${betas.horizon} sessions (overlapping windows).`}>
             <table className="w-full text-sm">
               <thead>
-                <tr className="border-b border-border text-xs text-muted">
+                <tr className="border-b border-border text-xs text-muted-foreground">
                   <th className="py-2 text-left font-medium">Estimator</th>
                   <th className="text-right font-medium">All</th>
                   {Object.keys(betas.per_company).map((t) => (
@@ -652,7 +654,7 @@ export default async function MethodologyPage() {
                     <td className="py-1.5">{label}</td>
                     <td className="text-right font-medium">{betas.mae[k]?.toFixed(3) ?? "–"}</td>
                     {Object.values(betas.per_company).map((pc, i) => (
-                      <td key={i} className="text-right text-muted">
+                      <td key={i} className="text-right text-muted-foreground">
                         {pc[k]?.toFixed(3) ?? "–"}
                       </td>
                     ))}
@@ -660,7 +662,7 @@ export default async function MethodologyPage() {
                 ))}
               </tbody>
             </table>
-            <p className="mt-2 text-xs leading-relaxed text-muted">
+            <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
               {betas.mae.one < betas.mae.beta_60
                 ? "A constant β of 1 predicts next quarter's β better than the measured one: day-to-day β is mostly noise."
                 : "The measured β predicts next quarter's β better than a constant 1."}{" "}
@@ -672,7 +674,7 @@ export default async function MethodologyPage() {
           <Card title="Cost basis from filings" subtitle="Quarter ends where a filing reports the cost of a counted number of SOL, against the weighted average of priced purchases up to that date.">
             <table className="w-full text-sm">
               <thead>
-                <tr className="border-b border-border text-xs text-muted">
+                <tr className="border-b border-border text-xs text-muted-foreground">
                   <th className="py-2 text-left font-medium">Company</th>
                   <th className="text-left font-medium">Quarter end</th>
                   <th className="text-right font-medium">Filing</th>
@@ -687,15 +689,15 @@ export default async function MethodologyPage() {
                     <td>{c.period_end}</td>
                     <td className="text-right">
                       {usd(c.filing_cost_per_sol, 2)}
-                      {c.source === "manual" && <span className="ml-1 text-xs text-muted">text</span>}
+                      {c.source === "manual" && <span className="ml-1 text-xs text-muted-foreground">text</span>}
                     </td>
-                    <td className="text-right text-muted">{c.tx_cost_per_sol == null ? "–" : usd(c.tx_cost_per_sol, 2)}</td>
-                    <td className="text-right text-muted">{c.tx_coverage == null ? "–" : `${Math.round(c.tx_coverage * 100)}%`}</td>
+                    <td className="text-right text-muted-foreground">{c.tx_cost_per_sol == null ? "–" : usd(c.tx_cost_per_sol, 2)}</td>
+                    <td className="text-right text-muted-foreground">{c.tx_coverage == null ? "–" : `${Math.round(c.tx_coverage * 100)}%`}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            <p className="mt-2 text-xs leading-relaxed text-muted">
+            <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
               FWDI and DFDV do not count their SOL in every filing, and their reported fair value has covered as little as 40–60% of the SOL
               CoinGecko counts (the rest is likely held as LSTs), so their cost stays transaction-based.
             </p>
@@ -743,7 +745,7 @@ export default async function MethodologyPage() {
             {pit && backtest.metrics?.pit_expected && (
               <div>
                 <h3 className="text-sm font-semibold">Are the ranges the right width?</h3>
-                <p className="mt-1 mb-2 text-xs leading-relaxed text-muted">
+                <p className="mt-1 mb-2 text-xs leading-relaxed text-muted-foreground">
                   Where the {pitTotal} outcomes fell among the seven forecast quantiles of the published variant at 20 sessions. Calibrated forecasts
                   put 5, 5, 15, 25, 25, 15, 5 and 5% in the eight intervals.
                 </p>
@@ -752,7 +754,7 @@ export default async function MethodologyPage() {
                   observed={pit.map((c) => c / pitTotal)}
                   expected={backtest.metrics.pit_expected}
                 />
-                <p className="mt-2 text-xs leading-relaxed text-muted">
+                <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
                   The 80% range held the outcome {Math.round((pub20?.coverage_80 ?? 0) * 100)}% of the time against a nominal 80%. The outcomes
                   come from overlapping windows of four stocks that move together, so differences of a few points from the expected shares are
                   within noise; the ranges are not rescaled.
@@ -762,10 +764,10 @@ export default async function MethodologyPage() {
             {tickers.length > 0 && (
               <div>
                 <h3 className="text-sm font-semibold">By company</h3>
-                <p className="mt-1 mb-2 text-xs leading-relaxed text-muted">20 sessions, the published variant against a random walk.</p>
+                <p className="mt-1 mb-2 text-xs leading-relaxed text-muted-foreground">20 sessions, the published variant against a random walk.</p>
                 <table className="w-full text-sm">
                   <thead>
-                    <tr className="border-b border-border text-xs text-muted">
+                    <tr className="border-b border-border text-xs text-muted-foreground">
                       <th className="py-2 text-left font-medium">Company</th>
                       <th className="text-right font-medium">Loss</th>
                       <th className="text-right font-medium">Random walk</th>
@@ -785,7 +787,7 @@ export default async function MethodologyPage() {
                             </Link>
                           </td>
                           <td className="text-right font-medium">{a?.wql.toFixed(4) ?? "–"}</td>
-                          <td className="text-right text-muted">{b?.wql.toFixed(4) ?? "–"}</td>
+                          <td className="text-right text-muted-foreground">{b?.wql.toFixed(4) ?? "–"}</td>
                           <td className="text-right">{a && b ? pct(a.wql / b.wql - 1) : "–"}</td>
                           <td className="text-right">{a ? `${Math.round(a.coverage_80 * 100)}%` : "–"}</td>
                         </tr>
@@ -794,7 +796,7 @@ export default async function MethodologyPage() {
                   </tbody>
                 </table>
                 {backtest.metrics?.grid_outside && (
-                  <p className="mt-2 text-xs leading-relaxed text-muted">
+                  <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
                     The stress grid spans ±40% at 20 sessions and proportionally less before. SOL moved beyond it in{" "}
                     {Object.entries(backtest.metrics.grid_outside)
                       .map(([h, v]) => `${Math.round(v * 100)}% of cases at ${h} sessions`)
@@ -806,11 +808,11 @@ export default async function MethodologyPage() {
             )}
           </div>
           <details className="mt-4">
-            <summary className="cursor-pointer text-xs font-medium text-accent">Every variant at 5, 10 and 20 sessions</summary>
+            <summary className="cursor-pointer text-xs font-medium text-sol">Every variant at 5, 10 and 20 sessions</summary>
             <div className="-mx-4 mt-2 overflow-x-auto sm:mx-0">
               <table className="w-full min-w-[44rem] text-sm">
                 <thead>
-                  <tr className="border-b border-border text-xs text-muted">
+                  <tr className="border-b border-border text-xs text-muted-foreground">
                     <th className="py-2 pl-4 pr-2 text-left font-medium sm:pl-0">Variant</th>
                     {horizons.map((h) => (
                       <th key={h} className="px-2 text-right font-medium">
@@ -830,7 +832,7 @@ export default async function MethodologyPage() {
                           <td key={h} className="px-2 text-right">
                             {r ? (
                               <>
-                                {r.wql.toFixed(4)} <span className="text-muted">· {Math.round(r.coverage_80 * 100)}%</span>
+                                {r.wql.toFixed(4)} <span className="text-muted-foreground">· {Math.round(r.coverage_80 * 100)}%</span>
                               </>
                             ) : (
                               "–"
@@ -847,6 +849,57 @@ export default async function MethodologyPage() {
         </Card>
       )}
 
+      {benchmark && (
+        <Card
+          id="sol-benchmark"
+          title="The SOL benchmark: what “if SOL keeps going as it has” means"
+          subtitle={`An AR(1) of the daily SOL log return on the previous day's, r = c + φ·r₋₁, fitted by OLS on the last ${benchmark.metrics.window} daily returns and iterated 20 sessions (${benchmark.metrics.horizon_days} days) ahead. Origin ${benchmark.origin}; stored as ${benchmark.model_ver}.`}
+        >
+          <div className="grid gap-6 lg:grid-cols-[minmax(0,34rem)_1fr]">
+            <table className="w-full self-start text-sm">
+              <thead>
+                <tr className="border-b border-border text-xs text-muted-foreground">
+                  <th className="py-2 text-left font-medium">Fitted on</th>
+                  <th className="text-right font-medium">Returns</th>
+                  <th className="text-right font-medium">φ (95%)</th>
+                  <th className="text-right font-medium">Daily drift c</th>
+                  <th className="text-right font-medium">SOL in 20 sessions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {Object.entries(benchmark.metrics.windows).map(([w, f]) => (
+                  <tr key={w} className={`border-b border-border/60 last:border-0 ${Number(w) === benchmark.metrics.window ? "font-medium" : ""}`}>
+                    <td className="py-1.5">
+                      {w === "all" ? "since 2020" : w === "365" ? "last year (published)" : `last ${Number(w) / 365} years`}
+                      <div className="text-xs font-normal text-muted-foreground">from {dateText(f.from)}</div>
+                    </td>
+                    <td className="text-right tabular-nums">{num(f.n)}</td>
+                    <td className="text-right tabular-nums">
+                      {f.phi >= 0 ? "+" : "−"}
+                      {Math.abs(f.phi).toFixed(3)} <span className="text-xs text-muted-foreground">±{(1.96 * f.phi_se).toFixed(3)}</span>
+                    </td>
+                    <td className="text-right tabular-nums">{pct(f.c, 2)}</td>
+                    <td className="text-right tabular-nums">{pct(f.move, 1)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="space-y-2 text-sm leading-relaxed text-muted-foreground">
+              <p>
+                φ is close to zero in every window: yesterday&apos;s move says almost nothing about today&apos;s, so the benchmark is in effect the
+                window&apos;s average drift carried forward. The window alone can flip its sign, which is why the dashboard names it a benchmark, draws
+                SOL ±20% beside it, and never calls it a forecast of SOL.
+              </p>
+              <p>
+                It is kept because it states an assumption the reader can check, and because the step that follows it is the one the tests support:
+                given SOL&apos;s path, the β line had the lowest 20-session error in the backtest. The backtest scores the benchmark itself as the
+                &ldquo;{VARIANT_LABEL.benchmark}&rdquo; variant, and every published benchmark path is scored once its target session closes.
+              </p>
+            </div>
+          </div>
+        </Card>
+      )}
+
       {solModel && (
         <Card
           id="sol-model"
@@ -856,7 +909,7 @@ export default async function MethodologyPage() {
           <div className="grid gap-6 lg:grid-cols-[minmax(0,32rem)_1fr]">
             <table className="w-full self-start text-sm">
               <thead>
-                <tr className="border-b border-border text-xs text-muted">
+                <tr className="border-b border-border text-xs text-muted-foreground">
                   <th className="py-2 text-left font-medium">Quantile</th>
                   <th className="text-right font-medium">LightGBM</th>
                   <th className="text-right font-medium">+ activity</th>
@@ -878,9 +931,9 @@ export default async function MethodologyPage() {
                 ))}
               </tbody>
             </table>
-            <p className="text-sm leading-relaxed text-muted">
+            <p className="text-sm leading-relaxed text-muted-foreground">
               Pinball loss of the SOL log return, lower is better. {Object.values(choice).every((c) => c === "rw") ? "The random walk won every quantile, so" : "Where the random walk won,"}{" "}
-              the &ldquo;SOL&apos;s own 80% range&rdquo; rows on the company pages are simply ±1.28 σ₃₀ √days around today&apos;s price. Network
+              these paths are simply ±1.28 σ₃₀ √days around today&apos;s price, and the dashboard draws the stated benchmark path above instead. Network
               activity (DEX volume momentum, 30-day changes of stablecoin supply and of TVL in SOL, from the previous complete UTC day) narrows the
               gap without closing it.
             </p>
@@ -897,7 +950,7 @@ export default async function MethodologyPage() {
           {experiments.dat && (
             <div className="mb-6">
               <h3 className="text-sm font-semibold">Share-price model against the published average, 20 sessions</h3>
-              <p className="mt-1 mb-2 text-xs leading-relaxed text-muted">
+              <p className="mt-1 mb-2 text-xs leading-relaxed text-muted-foreground">
                 Difference in loss from the published average of Chronos-2 and the β line (left of zero is better), with a block-bootstrap 95%
                 interval over forecast origins. Colored only where the interval excludes zero.
               </p>
@@ -920,7 +973,7 @@ export default async function MethodologyPage() {
                 labelWidth={300}
                 textWidth={70}
               />
-              <p className="mt-1 text-xs text-muted">The six best, the four worst and the reference models; right-hand figure is the loss. All of them are in the table below.</p>
+              <p className="mt-1 text-xs text-muted-foreground">The six best, the four worst and the reference models; right-hand figure is the loss. All of them are in the table below.</p>
             </div>
           )}
           <ExperimentTables experiments={experiments} />
@@ -940,7 +993,7 @@ export default async function MethodologyPage() {
             future.
           </p>
         )}
-        <p className="mt-3 text-xs text-muted">
+        <p className="mt-3 text-xs text-muted-foreground">
           {data.forecastCount} forecast origin{data.forecastCount === 1 ? "" : "s"} published so far. ● the 80% range held the outcome · ▲ it did not · ◆ SOL
           moved beyond the scenarios at that horizon.
         </p>

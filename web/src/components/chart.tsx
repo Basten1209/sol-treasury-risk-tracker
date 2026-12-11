@@ -10,7 +10,7 @@ export type Pt = [string, number | null];
 
 export type ChartSeries = {
   name: string;
-  color: string; // a CSS variable such as "--accent", or any CSS color
+  color: string; // a CSS variable such as "--sol", or any CSS color
   points: Pt[];
   step?: boolean;
   dashed?: boolean;
@@ -66,15 +66,15 @@ export function RangeProvider({ anchor, initial = "1Y", label, children }: { anc
   return (
     <RangeContext.Provider value={{ since }}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-xs text-muted">{label}</div>
-        <div role="group" aria-label="Chart range" className="inline-flex rounded-lg border border-border bg-surface p-0.5 text-xs">
+        <div className="text-xs text-muted-foreground">{label}</div>
+        <div role="group" aria-label="Chart range" className="inline-flex rounded-lg border border-border bg-card p-0.5 text-xs">
           {(Object.keys(RANGE_DAYS) as RangeKey[]).map((k) => (
             <button
               key={k}
               type="button"
               aria-pressed={k === key}
               onClick={() => setKey(k)}
-              className={`rounded-md px-2.5 py-1 font-medium ${k === key ? "bg-foreground text-background" : "text-muted hover:text-foreground"}`}
+              className={`rounded-md px-2.5 py-1 font-medium ${k === key ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground"}`}
             >
               {k}
             </button>
@@ -264,7 +264,7 @@ export function LineChart({
     return { S, B, times, t0: times[0], t1: times[times.length - 1], lo, hi };
   }, [series, bands, refs, include, sinceMs, log]);
 
-  if (!model) return <div ref={wrap} style={{ height }} className="flex items-center justify-center text-xs text-muted">no data in this range</div>;
+  if (!model) return <div ref={wrap} style={{ height }} className="flex items-center justify-center text-xs text-muted-foreground">no data in this range</div>;
 
   const { S, B, times, t0, t1, lo, hi } = model;
   const drawn = S.filter((s) => s.name.trim() && s.runs.length); // the legend names only what is on the chart
@@ -373,13 +373,13 @@ export function LineChart({
             {yTicks.map((v, i) => (
               <g key={v}>
                 <line x1={left} x2={left + pw} y1={y(v)} y2={y(v)} stroke="var(--grid)" strokeWidth={1} />
-                <text x={left - 6} y={y(v) + 3.5} textAnchor="end" fontSize={10.5} fill="var(--muted)">
+                <text x={left - 6} y={y(v) + 3.5} textAnchor="end" fontSize={10.5} fill="var(--muted-foreground)">
                   {tickText[i]}
                 </text>
               </g>
             ))}
             {xTicks.map((tk) => (
-              <text key={tk.t} x={x(tk.t)} y={height - 5} textAnchor="middle" fontSize={10.5} fill="var(--muted)" fontWeight={tk.strong ? 600 : 400}>
+              <text key={tk.t} x={x(tk.t)} y={height - 5} textAnchor="middle" fontSize={10.5} fill="var(--muted-foreground)" fontWeight={tk.strong ? 600 : 400}>
                 {tk.label}
               </text>
             ))}
@@ -419,22 +419,22 @@ export function LineChart({
                     const cy = y(v);
                     const buy = mk.kind === "buy";
                     const d = buy ? `M${f(cx)},${f(cy + 5)}l4.5,8h-9z` : `M${f(cx)},${f(cy - 5)}l4.5,-8h-9z`;
-                    return <path key={`${mk.time}-${i}`} d={d} fill={css(buy ? "--low" : "--high")} stroke="var(--surface)" strokeWidth={1.5} />;
+                    return <path key={`${mk.time}-${i}`} d={d} fill={css(buy ? "--low" : "--high")} stroke="var(--card)" strokeWidth={1.5} />;
                   })}
             </g>
             {vline && ms(vline.time) >= t0 && ms(vline.time) <= t1 && (
-              <text x={x(ms(vline.time)) + 4} y={M.top + 9} fontSize={10} fill="var(--muted)">
+              <text x={x(ms(vline.time)) + 4} y={M.top + 9} fontSize={10} fill="var(--muted-foreground)">
                 {vline.label}
               </text>
             )}
             {refs.map((r) => (
-              <text key={`reflabel-${r.label}`} x={left + 4} y={y(r.value) - 4} fontSize={10} fill="var(--muted)" stroke="var(--surface)" strokeWidth={3} paintOrder="stroke">
+              <text key={`reflabel-${r.label}`} x={left + 4} y={y(r.value) - 4} fontSize={10} fill="var(--muted-foreground)" stroke="var(--card)" strokeWidth={3} paintOrder="stroke">
                 {r.label}
               </text>
             ))}
             {ends.map((e, i) => (
               <g key={i}>
-                <circle cx={e.x} cy={e.y0} r={3.5} fill={css(e.color)} stroke="var(--surface)" strokeWidth={1.5} />
+                <circle cx={e.x} cy={e.y0} r={3.5} fill={css(e.color)} stroke="var(--card)" strokeWidth={1.5} />
                 {Math.abs(e.y - e.y0) > 2 && <line x1={e.x + 4} x2={left + pw + 5} y1={e.y0} y2={e.y} stroke="var(--axis)" strokeWidth={1} />}
                 <text x={left + pw + 8} y={e.y + 3.5} fontSize={11} fontWeight={600} fill="var(--foreground)">
                   {e.text}
@@ -446,7 +446,7 @@ export function LineChart({
                 <line x1={x(readout.t)} x2={x(readout.t)} y1={M.top} y2={M.top + ph} stroke="var(--axis)" strokeWidth={1} />
                 {S.map((s) => {
                   const v = valueAt(s.runs, readout.t, s.step);
-                  return v == null ? null : <circle key={s.name} cx={x(readout.t)} cy={y(v)} r={3.5} fill={css(s.color)} stroke="var(--surface)" strokeWidth={1.5} />;
+                  return v == null ? null : <circle key={s.name} cx={x(readout.t)} cy={y(v)} r={3.5} fill={css(s.color)} stroke="var(--card)" strokeWidth={1.5} />;
                 })}
               </g>
             )}
@@ -464,22 +464,22 @@ export function LineChart({
         )}
         {readout && readout.rows.length > 0 && (
           <div
-            className="pointer-events-none absolute top-1 z-10 min-w-36 rounded-lg border border-border bg-surface px-2.5 py-2 text-xs shadow-lg"
+            className="pointer-events-none absolute top-1 z-10 min-w-36 rounded-lg border border-border bg-card px-2.5 py-2 text-xs shadow-lg"
             style={x(readout.t) > left + pw / 2 ? { right: W - x(readout.t) + 10 } : { left: x(readout.t) + 10 }}
           >
-            <div className="mb-1 text-muted">{dateLabel(readout.t, intraday)}</div>
+            <div className="mb-1 text-muted-foreground">{dateLabel(readout.t, intraday)}</div>
             {readout.rows.map((r) => (
               <div key={r.name} className="flex items-center gap-2 whitespace-nowrap">
                 <span className="inline-block h-0.5 w-3 shrink-0 rounded" style={{ background: css(r.color) }} />
                 <span className="font-semibold tabular-nums">{r.text || formatValue(format, r.v as number)}</span>
-                <span className="text-muted">{r.name}</span>
+                <span className="text-muted-foreground">{r.name}</span>
               </div>
             ))}
           </div>
         )}
       </div>
       {drawn.length + B.length + (markers.length ? 1 : 0) > 1 && (
-        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
           {drawn.map((s) => (
             <span key={s.name} className="inline-flex items-center gap-1.5">
               <svg width={16} height={6} aria-hidden>

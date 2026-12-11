@@ -8,7 +8,7 @@ function Change({ v }: { v: number | null | undefined }) {
   const up = v >= 0;
   return (
     <span className={`text-xs font-medium ${up ? "text-low" : "text-high"}`}>
-      {up ? "▲" : "▼"} {Math.abs(v).toFixed(2)}%<span className="font-normal text-muted"> 24h</span>
+      {up ? "▲" : "▼"} {Math.abs(v).toFixed(2)}%<span className="font-normal text-muted-foreground"> 24h</span>
     </span>
   );
 }
@@ -34,8 +34,8 @@ export function LivePrice() {
 
   const updated = live?.sol?.last_updated_at ? new Date(live.sol.last_updated_at * 1000) : null;
   return (
-    <div className="min-w-56 rounded-xl border border-border bg-surface px-4 py-2.5">
-      <div className="flex items-center justify-between gap-3 text-[11px] text-muted">
+    <div className="min-w-56 rounded-xl border border-border bg-card px-4 py-2.5">
+      <div className="flex items-center justify-between gap-3 text-[11px] text-muted-foreground">
         <span className="inline-flex items-center gap-1.5 font-medium uppercase tracking-wide">
           <span aria-hidden className={`inline-block h-1.5 w-1.5 rounded-full ${live?.sol ? "bg-low" : "bg-axis"}`} />
           Live
@@ -43,20 +43,20 @@ export function LivePrice() {
         <span>{updated ? `CoinGecko · ${updated.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}` : "CoinGecko"}</span>
       </div>
       {!live ? (
-        <div className="mt-1 text-sm text-muted">Loading…</div>
+        <div className="mt-1 text-sm text-muted-foreground">Loading…</div>
       ) : !live.sol ? (
-        <div className="mt-1 text-sm text-muted">Unavailable{live.error ? ` (${live.error})` : ""}</div>
+        <div className="mt-1 text-sm text-muted-foreground">Unavailable{live.error ? ` (${live.error})` : ""}</div>
       ) : (
         <div className="mt-1 space-y-0.5">
           <div className="flex items-baseline justify-between gap-4">
-            <span className="text-xs text-muted">SOL</span>
+            <span className="text-xs text-muted-foreground">SOL</span>
             <span>
               <span className="text-lg font-semibold">${live.sol.usd.toFixed(2)}</span> <Change v={live.sol.change_24h} />
             </span>
           </div>
           {live.dfdvx && (
             <div className="flex items-baseline justify-between gap-4">
-              <span className="text-xs text-muted" title="Tokenized DFDV share, trading around the clock on Solana">
+              <span className="text-xs text-muted-foreground" title="Tokenized DFDV share, trading around the clock on Solana">
                 DFDVx
               </span>
               <span>

@@ -8,7 +8,7 @@ const COMPACT = ["stress_-40", "stress_-20", "stress_+0", "stress_+20", "stress_
 /** Diverging wash: red for a fall, teal for a rise, nothing at zero. The signed figure carries the value. */
 function heat(v: number): string {
   const a = Math.min(1, Math.abs(v) / 0.5);
-  const color = v < 0 ? "var(--high)" : "var(--accent-2)";
+  const color = v < 0 ? "var(--high)" : "var(--chart-2)";
   return `color-mix(in srgb, ${color} ${Math.round(a * 34)}%, transparent)`;
 }
 
@@ -37,7 +37,7 @@ export function StressMatrix({ data, compact = false }: { data: Stress; compact?
     <div className="-mx-4 overflow-x-auto sm:mx-0">
       <table className={`w-full border-separate border-spacing-0.5 text-sm ${compact ? "min-w-[34rem]" : "min-w-[52rem]"}`}>
         <thead>
-          <tr className="text-xs text-muted">
+          <tr className="text-xs text-muted-foreground">
             <th className="py-1.5 pl-4 pr-2 text-left align-bottom font-medium sm:pl-0">
               If SOL ends at →
               {data.frequency && <div className="font-normal">how often it has moved that far</div>}
@@ -83,7 +83,7 @@ export function StressMatrix({ data, compact = false }: { data: Stress; compact?
                   <Link href={`/company/${t}`} className="font-semibold hover:underline">
                     {t}
                   </Link>
-                  <div className="text-xs whitespace-nowrap text-muted">
+                  <div className="text-xs whitespace-nowrap text-muted-foreground">
                     {money(base?.close)} · mNAV {base?.mnav_now?.toFixed(2) ?? "–"}
                     {!compact && base?.cover_px != null && <> · cover {usd(base.cover_px, 0)}</>}
                   </div>
@@ -108,17 +108,17 @@ export function StressMatrix({ data, compact = false }: { data: Stress; compact?
                         )}
                         {signed(ch)}
                       </div>
-                      <div className="text-xs text-muted">
+                      <div className="text-xs text-muted-foreground">
                         {compact ? (c.mnav_q50 != null ? `mNAV ${c.mnav_q50.toFixed(2)}` : "–") : `${signed(c.px_q10 / c.close - 1)} to ${signed(c.px_q90 / c.close - 1)}`}
                       </div>
-                      {!compact && <div className="text-xs text-muted">{c.mnav_q50 != null ? `mNAV ${c.mnav_q50.toFixed(2)}` : "–"}</div>}
+                      {!compact && <div className="text-xs text-muted-foreground">{c.mnav_q50 != null ? `mNAV ${c.mnav_q50.toFixed(2)}` : "–"}</div>}
                     </td>
                   );
                 })}
                 {!compact && (
                   <td className="px-2 py-1.5 text-right">
                     <div className="font-semibold">{e == null ? "–" : e.toFixed(2)}</div>
-                    <div className="text-xs text-muted">
+                    <div className="text-xs text-muted-foreground">
                       {base?.beta_60 != null ? base.beta_60.toFixed(2) : "–"} · {base?.equity_elasticity != null ? base.equity_elasticity.toFixed(2) : "–"}
                     </div>
                   </td>

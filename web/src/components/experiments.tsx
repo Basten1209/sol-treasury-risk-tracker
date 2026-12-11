@@ -49,7 +49,7 @@ function SolTable({ arms, folds, selectionFolds }: { arms: SolArm[]; folds: numb
   return (
     <table className="w-full min-w-[44rem] text-sm">
       <thead>
-        <tr className="border-b border-border text-xs text-muted">
+        <tr className="border-b border-border text-xs text-muted-foreground">
           <th className="py-2 pl-4 pr-2 text-left font-medium sm:pl-0">Features (target)</th>
           <th className={th}>Loss</th>
           <th className={th}>vs market only</th>
@@ -65,19 +65,19 @@ function SolTable({ arms, folds, selectionFolds }: { arms: SolArm[]; folds: numb
             <tr key={r.arm} className={`border-b border-border/60 last:border-0 ${key ? "font-medium" : ""}`}>
               <td className="py-1.5 pl-4 pr-2 sm:pl-0">
                 {label(r.arm.replace(", vol-scaled target", ""))}
-                {r.target !== "return" && <span className="text-muted"> ({TARGET[r.target] ?? r.target})</span>}
+                {r.target !== "return" && <span className="text-muted-foreground"> ({TARGET[r.target] ?? r.target})</span>}
               </td>
               <td className={td}>{r.mean_loss.toFixed(4)}</td>
               <td className={`${td} ${r.vs_market_pct < 0 ? "text-low" : r.vs_market_pct > 0 ? "text-high" : ""}`}>
                 {r.arm === "market" ? "–" : signedPct(r.vs_market_pct)}
               </td>
-              <td className={`${td} text-muted`}>{r.arm === "market" ? "–" : `${r.folds_better_than_market}/${folds}`}</td>
-              <td className={`${td} text-muted`}>{r.arm === "market" ? "–" : signedPct(r.holdout_vs_market_pct)}</td>
+              <td className={`${td} text-muted-foreground`}>{r.arm === "market" ? "–" : `${r.folds_better_than_market}/${folds}`}</td>
+              <td className={`${td} text-muted-foreground`}>{r.arm === "market" ? "–" : signedPct(r.holdout_vs_market_pct)}</td>
               <td className={`${td} pr-4 sm:pr-0`}>
                 {r.arm === "random walk"
                   ? "–"
                   : ["0.1", "0.5", "0.9"].map((a, i) => (
-                      <span key={a} className={r.vs_rw_pct[a] < 0 ? "text-low" : "text-muted"}>
+                      <span key={a} className={r.vs_rw_pct[a] < 0 ? "text-low" : "text-muted-foreground"}>
                         {i > 0 && " · "}
                         {signedPct(r.vs_rw_pct[a], 0)}
                       </span>
@@ -94,7 +94,7 @@ function SolTable({ arms, folds, selectionFolds }: { arms: SolArm[]; folds: numb
 function Diff({ d, lo, hi, none }: { d?: number | null; lo?: number | null; hi?: number | null; none: boolean }) {
   if (none || d == null) return <>–</>;
   const sig = lo != null && hi != null && (hi < 0 || lo > 0);
-  const tone = !sig ? "text-muted" : d < 0 ? "text-low" : "text-high";
+  const tone = !sig ? "text-muted-foreground" : d < 0 ? "text-low" : "text-high";
   return (
     <span className={`whitespace-nowrap ${tone}`}>
       {signed(d)} [{signed(lo)}, {signed(hi)}]
@@ -111,7 +111,7 @@ function DatTable({ arms }: { arms: DatArm[] }) {
   return (
     <table className="w-full min-w-[60rem] text-sm">
       <thead>
-        <tr className="border-b border-border text-xs text-muted">
+        <tr className="border-b border-border text-xs text-muted-foreground">
           <th className="py-2 pl-4 pr-2 text-left font-medium sm:pl-0">Model</th>
           <th className="px-2 text-left font-medium">Target</th>
           {horizons.map((h) => (
@@ -132,7 +132,7 @@ function DatTable({ arms }: { arms: DatArm[] }) {
           return (
             <tr key={n} className={`border-b border-border/60 last:border-0 ${prod || chronos ? "font-medium" : ""}`}>
               <td className="py-1.5 pl-4 pr-2 sm:pl-0">{label(n)}</td>
-              <td className="px-2 text-muted">{TARGET[r?.target ?? ""] ?? r?.target}</td>
+              <td className="px-2 text-muted-foreground">{TARGET[r?.target ?? ""] ?? r?.target}</td>
               {horizons.map((h) => (
                 <td key={h} className={td}>
                   {get(n, h)?.wql.toFixed(4) ?? "–"}
@@ -144,7 +144,7 @@ function DatTable({ arms }: { arms: DatArm[] }) {
               <td className={td}>
                 <Diff d={r?.vs_chronos} lo={r?.ci2_lo} hi={r?.ci2_hi} none={chronos} />
               </td>
-              <td className={`${td} pr-4 text-muted sm:pr-0`}>{r ? `${Math.round(r.coverage_80 * 100)}%` : "–"}</td>
+              <td className={`${td} pr-4 text-muted-foreground sm:pr-0`}>{r ? `${Math.round(r.coverage_80 * 100)}%` : "–"}</td>
             </tr>
           );
         })}
@@ -219,7 +219,7 @@ export function ExperimentTables({ experiments }: { experiments: Experiments }) 
       {sol && (
         <div>
           <h3 className="text-sm font-semibold">SOL model: which network activity, in which form</h3>
-          <p className="mt-1 text-xs text-muted">
+          <p className="mt-1 text-xs text-muted-foreground">
             LightGBM on the same {sol.folds.length} expanding windows as production (run {sol.created_at.slice(0, 10)}; &ldquo;production&rdquo; is
             the feature set in use at that time). Loss is the mean
             pinball loss of q10, q50 and q90 of the SOL log return; green is better than market features alone. &ldquo;Selected&rdquo; keeps
@@ -227,7 +227,7 @@ export function ExperimentTables({ experiments }: { experiments: Experiments }) 
             show whether that held up.
           </p>
           <details className="mt-2">
-            <summary className="cursor-pointer text-xs font-medium text-accent">All {sol.arms.length} feature sets</summary>
+            <summary className="cursor-pointer text-xs font-medium text-sol">All {sol.arms.length} feature sets</summary>
             <div className="-mx-4 mt-2 overflow-x-auto sm:mx-0">
               <SolTable arms={sol.arms} folds={sol.folds.length} selectionFolds={sol.selection_folds} />
             </div>
@@ -237,14 +237,14 @@ export function ExperimentTables({ experiments }: { experiments: Experiments }) 
       {dat && (
         <div className="mt-6">
           <h3 className="text-sm font-semibold">Share price model: covariates and target, with the SOL path known</h3>
-          <p className="mt-1 text-xs text-muted">
+          <p className="mt-1 text-xs text-muted-foreground">
             Chronos-2 on {dat.origins} weekly origins (run {dat.created_at.slice(0, 10)}), mean pinball loss over 7 quantiles of the log price,
             core companies. The interval is a block bootstrap over origins; it is colored only when it excludes zero. Return targets are
             summed over the horizon by simulation. &ldquo;Excess return&rdquo; is what β × SOL leaves over: Chronos-2 forecasts it and
             β × the SOL path is added back.
           </p>
           <details className="mt-2">
-            <summary className="cursor-pointer text-xs font-medium text-accent">All {new Set(dat.arms.map((a) => a.arm)).size} models, every horizon</summary>
+            <summary className="cursor-pointer text-xs font-medium text-sol">All {new Set(dat.arms.map((a) => a.arm)).size} models, every horizon</summary>
             <div className="-mx-4 mt-2 overflow-x-auto sm:mx-0">
               <DatTable arms={dat.arms} />
             </div>
