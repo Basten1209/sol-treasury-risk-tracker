@@ -35,6 +35,9 @@ def test_scenarios_end_at_the_stress_levels():
     paths = pd.DataFrame({"q10": np.full(20, -0.1), "q50": np.zeros(20), "q90": np.full(20, 0.1)})
     s = forecast.scenarios(paths)
     assert set(s) >= {"lgbm_q10", "lgbm_q50", "lgbm_q90", "stress_-40", "stress_+0", "stress_+40"}
+    assert "benchmark" not in s
+    bench = paths.assign(q50=np.linspace(-0.01, -0.05, 20))
+    assert np.allclose(forecast.scenarios(paths, bench)["benchmark"], bench["q50"])
     assert math.isclose(math.exp(s["stress_-40"][-1]), 0.6) and math.isclose(
         math.exp(s["stress_+40"][-1]), 1.4
     )
@@ -187,3 +190,42 @@ def test_scenario_frequencies_cover_the_published_stress_moves():
     from datrisk import analysis, forecast
 
     assert set(analysis.SCENARIO_MOVES) == set(forecast.STRESS) - {0.0}
+
+
+def _ar1_series(phi, c=0.001, sigma=0.03, n=3000, seed=1):
+    rng = np.random.default_rng(seed)
+    r = np.zeros(n)
+    for t in range(1, n):
+        r[t] = c + phi * r[t - 1] + rng.normal(0, sigma)
+    return pd.Series(100 * np.exp(np.cumsum(r)), index=pd.date_range("2018-01-01", periods=n, freq="D"))
+
+
+def test_ar1_fit_recovers_the_lag_coefficient_and_uses_only_the_window():
+    sol = _ar1_series(0.3)
+    fit = forecast.ar1_fit(sol, window=None)
+    assert abs(fit["phi"] - 0.3) < 3 * fit["phi_se"] and fit["n"] == len(sol) - 2
+    year = forecast.ar1_fit(sol, window=365)
+    assert year["n"] == 365 and year["to"] == str(sol.index[-1].date())
+    assert year["from"] == str(sol.index[-365].date())
+
+
+def test_ar1_path_is_the_drift_when_phi_is_zero():
+    fit = {"c": 0.002, "phi": 0.0, "sigma": 0.04, "last_r": 0.5}
+    mean, sd = forecast.ar1_path(fit, np.array([1, 7, 30]))
+    assert np.allclose(mean, [0.002, 0.014, 0.06]) and np.allclose(sd, 0.04 * np.sqrt([1, 7, 30]))
+    # a positive lag carries the last return forward, decaying geometrically
+    m1, _ = forecast.ar1_path({**fit, "c": 0.0, "phi": 0.5, "last_r": 0.1}, np.array([1, 2, 3]))
+    assert np.allclose(m1, [0.05, 0.075, 0.0875])
+
+
+def test_benchmark_paths_are_point_in_time():
+    sol = _ar1_series(0.0, n=900)
+    origin = dt.date(2019, 12, 2)  # a Monday
+    paths, meta = forecast.benchmark_paths(sol, origin)
+    later = sol.copy()
+    later.loc[pd.Timestamp(origin) + pd.Timedelta(days=1) :] *= 3  # what happens after the origin
+    again, _ = forecast.benchmark_paths(later, origin)
+    assert np.allclose(paths["q50"], again["q50"]) and len(paths) == forecast.HORIZON
+    assert meta["to"] == str(origin) and meta["horizon_days"] == (paths["target_date"].iloc[-1] - origin).days
+    assert set(meta["windows"]) == {"365", "730", "all"}
+    assert (paths["q10"] < paths["q50"]).all() and (paths["q50"] < paths["q90"]).all()

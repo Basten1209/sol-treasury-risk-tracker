@@ -466,3 +466,37 @@ def test_alive_reconnects_after_the_server_ends_the_connection(db_url, monkeypat
             assert db.execute("SELECT 1").fetchone()[0] == 1
         with settings.alive(admin) as db:
             assert db is admin
+
+
+def test_sol_benchmark_is_published_once_per_origin(conn):
+    from datrisk import forecast
+
+    migrate.migrate(conn, settings.MIGRATIONS_DIR)
+    start = dt.date(2024, 6, 1)
+    days = [start + dt.timedelta(days=i) for i in range(900)]
+    for i, d in enumerate(days):
+        for coin, base in (("solana", 100.0), ("bitcoin", 50000.0)):
+            conn.execute(
+                """INSERT INTO core.coin_prices (coin_id, series, source_ts, price_usd, volume_24h_usd, fetched_at)
+                   VALUES (%s, 'daily', %s, %s, 1e9, now())""",
+                (
+                    coin,
+                    dt.datetime(d.year, d.month, d.day, tzinfo=dt.UTC),
+                    base * math.exp(0.001 * i + 0.03 * math.sin(i)),
+                ),
+            )
+    origin = days[-100]  # later prices exist but must not be used
+    out = forecast.run_benchmark_stage(conn, origin)
+    assert out["status"] == "published"
+    n, ar1 = conn.execute(
+        "SELECT count(*), bool_and(method = 'ar1') FROM ml.cov_forecasts WHERE model_ver = %s",
+        (forecast.BENCH_VER,),
+    ).fetchone()
+    assert (n, ar1) == (forecast.HORIZON, True)
+    metrics = conn.execute("SELECT metrics FROM ml.model_runs WHERE stage = 'sol_benchmark'").fetchone()[0]
+    assert metrics["to"] == str(origin) and metrics["n"] == forecast.BENCH_WINDOW
+    assert set(metrics["windows"]) == {"365", "730", "all"}
+    assert forecast.run_benchmark_stage(conn, origin)["status"] == "exists (append-only)"
+    # the LightGBM paths of the same origin are looked up separately
+    assert forecast.load_paths(conn, origin) is None
+    assert len(forecast.load_paths(conn, origin, forecast.BENCH_VER)) == forecast.HORIZON
