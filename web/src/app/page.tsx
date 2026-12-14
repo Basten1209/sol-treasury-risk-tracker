@@ -1,6 +1,7 @@
 import ArrowDownRight from "@carbon/icons-react/es/ArrowDownRight";
 import ArrowUpRight from "@carbon/icons-react/es/ArrowUpRight";
 import WarningAlt from "@carbon/icons-react/es/WarningAlt";
+import type { Metadata, ResolvingMetadata } from "next";
 import Link from "next/link";
 import { AnswerTable, type AnswerRow } from "@/components/answer-table";
 import { DecompositionChart } from "@/components/decomposition";
@@ -18,6 +19,15 @@ import { readGrid } from "@/lib/outlook";
 import { ago, drawdownBands, outlookCompanies, outlookFit, riskMapCompanies, solHistory } from "@/lib/outlook-view";
 
 const HOLDERS_SHOWN = 10;
+
+// Vercel can serve crawlers from /index. Keep shared links on the public root.
+export async function generateMetadata(_props: PageProps<"/">, parent: ResolvingMetadata): Promise<Metadata> {
+  const { openGraph } = await parent;
+  return {
+    alternates: { canonical: "/" },
+    openGraph: { ...openGraph, url: "/" },
+  };
+}
 
 /** Closest to (or furthest below) the cover price first, followed by net cash and missing data. */
 function bySolvency(a: CompanyRow, b: CompanyRow) {
