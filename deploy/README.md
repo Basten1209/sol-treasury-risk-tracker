@@ -4,7 +4,7 @@
 |---|---|---|
 | Database | Neon Free via Vercel Storage (Postgres 18, AWS us-east-1); CI tests on Postgres 18, local docker uses 17 | Free: 1 GB storage, 100 CU-hours a month, scale to zero after 5 idle minutes |
 | Scheduled pipeline | GitHub Actions, [`.github/workflows/pipeline.yml`](../.github/workflows/pipeline.yml) | Free for a public repository |
-| Dashboard | Vercel (Next.js in `web/`), https://sol-treasury-risk-tracker.vercel.app (region iad1, next to Neon) | Free (Hobby) |
+| Dashboard | Vercel (Next.js in `web/`), https://navrift.vercel.app (region iad1, next to Neon) | Free (Hobby) |
 | SOL spot every 60 s | Optional, local only: `docker compose --profile collector up -d --build` | - |
 
 No always-on server is used (decided 2026-12-07). Minute-level SOL prices come
@@ -80,6 +80,8 @@ commands against `DATABASE_URL` to apply it at once, and `datrisk backtest` if t
 2. Environment variables (Production): `DATABASE_URL_READONLY` = the value of `NEON_DATABASE_URL_READONLY` in `.env` (role `dashboard_ro`, pooled host) and `COINGECKO_API_KEY` (server only; never `NEXT_PUBLIC_`). Connecting the Neon database to the project also injects an owner `DATABASE_URL`; the dashboard does not use it.
 3. The role already exists if you followed step 1.5; re-running `grant-readonly` only refreshes its grants.
 4. Deploy. Pages are prerendered at build time and revalidated every 5 minutes, so the build needs the database to be reachable.
+
+The production domain is [navrift.vercel.app](https://navrift.vercel.app/). Vercel redirects the original `sol-treasury-risk-tracker.vercel.app` domain to it with HTTP 308, preserving paths and query strings. The Vercel project name remains `sol-treasury-risk-tracker`.
 
 ## 4. Optional: GCP VM for the 60-second collector
 

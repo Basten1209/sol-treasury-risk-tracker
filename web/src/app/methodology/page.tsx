@@ -8,7 +8,10 @@ import { getMethodology, type Build, type ConditionalScore, type ValidationRow }
 import { bandLabel, leadValuation, valuationEvidence } from "@/lib/evidence";
 import { ageText, dateText, money, num, pct, rhoText, usd } from "@/lib/format";
 
-export const metadata: Metadata = { title: "Methodology" };
+export const metadata: Metadata = {
+  title: "Methodology and track record",
+  description: "Trace NAVRIFT’s metrics to their sources and see how they performed against later market data.",
+};
 
 type BetaStats = { horizon: number; mae: Record<string, number>; per_company: Record<string, Record<string, number>> };
 type CostCheck = { ticker: string; period_end: string; filing_cost_per_sol: number; usable: boolean; source: string; tx_cost_per_sol: number | null; tx_coverage: number | null; diff: number | null };

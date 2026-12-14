@@ -11,13 +11,17 @@ import "@fontsource/ibm-plex-mono/latin-500.css";
 import "./globals.css";
 import "./carbon.scss";
 
-const DESCRIPTION =
-  "How exposed are public SOL treasury companies to SOL? mNAV, the SOL cover price of each company's net debt, sensitivity to SOL, dilution, and share-price scenarios, with the tests behind each number.";
+const TITLE = "NAVRIFT · SOL Treasury Risk Tracker";
 
 export const metadata: Metadata = {
-  title: { default: "SOL Treasury Risk Tracker", template: "%s · SOL Treasury Risk Tracker" },
-  description: DESCRIPTION,
-  openGraph: { title: "SOL Treasury Risk Tracker", description: DESCRIPTION, type: "website" },
+  metadataBase: new URL("https://navrift.vercel.app"),
+  applicationName: "NAVRIFT",
+  title: { default: TITLE, template: "%s · NAVRIFT" },
+  description: "Compare SOL holdings, mNAV and debt coverage across public companies. Test how a change in the price of SOL could affect each stock.",
+  alternates: { canonical: "./" },
+  openGraph: { siteName: "NAVRIFT", type: "website", url: "./" },
+  twitter: { card: "summary_large_image" },
+  appleWebApp: { title: "NAVRIFT" },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -33,7 +37,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       <body className="flex min-h-full flex-col">
         <header className="sticky top-0 z-30 border-b bg-background">
           <div className="shell flex h-14 items-center gap-1 sm:gap-4 lg:gap-8 xl:gap-12">
-            <Link href="/" className="flex shrink-0" aria-label="Navrift · SOL Treasury Risk Tracker">
+            <Link href="/" className="flex shrink-0" aria-label={TITLE}>
               <Wordmark />
             </Link>
             <Suspense fallback={<NavLinks pathname={null} />}>

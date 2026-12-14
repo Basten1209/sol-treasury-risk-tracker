@@ -6,7 +6,10 @@ import { Card } from "@/components/kit";
 import { getStress } from "@/lib/data";
 import { dateText, usd } from "@/lib/format";
 
-export const metadata: Metadata = { title: "Stress test" };
+export const metadata: Metadata = {
+  title: "SOL stress test",
+  description: "Compare share prices, returns and debt coverage under seven SOL scenarios over the next 20 trading sessions.",
+};
 
 export default async function StressPage() {
   const data = await getStress();

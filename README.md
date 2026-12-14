@@ -1,4 +1,4 @@
-# SOL Treasury Risk Tracker
+# NAVRIFT · SOL Treasury Risk Tracker
 
 A dashboard that tracks the risk of public companies holding SOL (digital asset treasury companies, "DATs").
 For each company it builds daily time series of:
@@ -11,7 +11,9 @@ For each company it builds daily time series of:
 
 It also shows where each company's share price goes if SOL keeps its last year's drift (an AR(1) benchmark of SOL, stated as an assumption) and under fixed SOL moves, through one line: price × (SOL ratio)^β, whether the DFDVx price on Solana anticipates DFDV's Monday open, and publishes the tests that say how far to trust each of these.
 
-> **Live: https://sol-treasury-risk-tracker.vercel.app** · Status (2026-12-07): running in production. GitHub Actions ingests on a schedule into Neon PostgreSQL (hourly DEX candles, crypto twice a day, the full close-of-day build with SEC filings and forecasts on weekdays, the backtest and a backup on Sundays), and the dashboard on Vercel reads it with a read-only role. Setup is in [`deploy/README.md`](deploy/README.md).
+> **[navrift.vercel.app](https://navrift.vercel.app/)**
+>
+> GitHub Actions loads data into Neon PostgreSQL on a schedule (hourly DEX candles, crypto twice a day, the full close-of-day build with SEC filings and forecasts on weekdays, the backtest and a backup on Sundays), and the dashboard on Vercel reads it with a read-only role. Setup is in [`deploy/README.md`](deploy/README.md).
 > The implementation plan (in Korean) is at [`docs/implementation-plan.md`](docs/implementation-plan.md); measured API formats are in [`docs/coingecko-api-catalog.md`](docs/coingecko-api-catalog.md).
 
 | Overview: risk board | Company: mNAV, cover price, holdings |
@@ -153,4 +155,4 @@ Data probes write to the gitignored `data/local/`:
 
 ## Attribution and disclaimer
 
-Created by [Seungjun Oh](https://seungjun.site/). See the [Disclaimer](https://sol-treasury-risk-tracker.vercel.app/disclaimer) for the data sources, design credits and limits of the analysis. [CoinGecko](https://www.coingecko.com/en/api) provides market, treasury and onchain data. Nothing in this project is financial advice.
+Created by [Seungjun Oh](https://seungjun.site/). See the [Disclaimer](https://navrift.vercel.app/disclaimer) for the data sources, design credits and limits of the analysis. [CoinGecko](https://www.coingecko.com/en/api) provides market, treasury and onchain data. Nothing in this project is financial advice.

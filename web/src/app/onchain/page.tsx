@@ -7,7 +7,10 @@ import { Card, Stat } from "@/components/kit";
 import { getOnchain } from "@/lib/data";
 import { pct, usd, usdCompact } from "@/lib/format";
 
-export const metadata: Metadata = { title: "Onchain" };
+export const metadata: Metadata = {
+  title: "Solana onchain activity",
+  description: "Compare DFDVx on Solana with DFDV on Nasdaq and track staking tokens issued by DeFi Development and Forward Industries.",
+};
 
 const lg = (v: number | null | undefined, digits = 1) => (v == null ? "–" : pct(Math.exp(v) - 1, digits));
 

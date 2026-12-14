@@ -21,7 +21,11 @@ export async function generateStaticParams() {
 
 export async function generateMetadata({ params }: PageProps<"/company/[ticker]">): Promise<Metadata> {
   const { ticker } = await params;
-  return { title: ticker.toUpperCase() };
+  const symbol = ticker.toUpperCase();
+  return {
+    title: symbol,
+    description: `Track ${symbol}’s SOL holdings, mNAV and debt coverage. See how its share price could respond to changes in SOL.`,
+  };
 }
 
 const pick = (series: SeriesPoint[], key: keyof SeriesPoint): Pt[] => series.map((p) => [p.t, p[key] as number | null]);
