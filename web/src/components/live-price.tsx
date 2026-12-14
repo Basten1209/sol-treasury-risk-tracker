@@ -1,29 +1,27 @@
 "use client";
 
+import { Popover } from "@base-ui/react/popover";
+import ChevronDown from "@carbon/icons-react/es/ChevronDown";
 import { useEffect, useState } from "react";
 import type { Live } from "@/app/api/live/route";
+import { pct, usd } from "@/lib/format";
 
-function Change({ v }: { v: number | null | undefined }) {
+function Change({ v }: { v: number | null }) {
   if (v == null) return null;
-  const up = v >= 0;
-  return (
-    <span className={`text-xs font-medium ${up ? "text-low" : "text-high"}`}>
-      {up ? "▲" : "▼"} {Math.abs(v).toFixed(2)}%<span className="font-normal text-muted-foreground"> 24h</span>
-    </span>
-  );
+  return <span className={v >= 0 ? "text-low" : "text-high"}>{pct(v / 100, 2)}</span>;
 }
 
-/** Live SOL and DFDVx from the server-side CoinGecko proxy, refreshed every minute. */
+/** Keep intraday trades separate from the US close used for the board. */
 export function LivePrice() {
   const [live, setLive] = useState<Live | null>(null);
-
   useEffect(() => {
     let alive = true;
-    const load = () =>
-      fetch("/api/live")
-        .then((r) => r.json())
-        .then((d: Live) => alive && setLive(d))
-        .catch(() => undefined);
+    const load = async () => {
+      const data = await fetch("/api/live")
+        .then((r) => r.json() as Promise<Live>)
+        .catch(() => ({ sol: null, dfdvx: null, fetched_at: "", error: "Quote unavailable" }));
+      if (alive) setLive(data);
+    };
     load();
     const id = setInterval(load, 60_000);
     return () => {
@@ -34,38 +32,53 @@ export function LivePrice() {
 
   const updated = live?.sol?.last_updated_at ? new Date(live.sol.last_updated_at * 1000) : null;
   return (
-    <div className="min-w-56 rounded-xl border border-border bg-card px-4 py-2.5">
-      <div className="flex items-center justify-between gap-3 text-[11px] text-muted-foreground">
-        <span className="inline-flex items-center gap-1.5 font-medium uppercase tracking-wide">
-          <span aria-hidden className={`inline-block h-1.5 w-1.5 rounded-full ${live?.sol ? "bg-low" : "bg-axis"}`} />
-          Live
-        </span>
-        <span>{updated ? `CoinGecko · ${updated.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}` : "CoinGecko"}</span>
-      </div>
-      {!live ? (
-        <div className="mt-1 text-sm text-muted-foreground">Loading…</div>
-      ) : !live.sol ? (
-        <div className="mt-1 text-sm text-muted-foreground">Unavailable{live.error ? ` (${live.error})` : ""}</div>
-      ) : (
-        <div className="mt-1 space-y-0.5">
-          <div className="flex items-baseline justify-between gap-4">
-            <span className="text-xs text-muted-foreground">SOL</span>
+    <Popover.Root>
+      <Popover.Trigger className="flex items-center gap-2 text-sm whitespace-nowrap tabular-nums" aria-label="Live quotes and 24-hour changes">
+        <span className={`size-1.5 rounded-full ${live?.sol ? "bg-low" : "bg-axis"}`} aria-hidden />
+        {live?.sol ? (
+          <>
+            <span className="hidden text-muted-foreground xl:inline">Live</span>
             <span>
-              <span className="text-lg font-semibold">${live.sol.usd.toFixed(2)}</span> <Change v={live.sol.change_24h} />
+              <span className="font-medium">SOL</span> <span className="font-mono">{usd(live.sol.usd)}</span>
             </span>
-          </div>
-          {live.dfdvx && (
-            <div className="flex items-baseline justify-between gap-4">
-              <span className="text-xs text-muted-foreground" title="Tokenized DFDV share, trading around the clock on Solana">
-                DFDVx
-              </span>
-              <span>
-                <span className="text-sm font-semibold">${live.dfdvx.usd.toFixed(2)}</span> <Change v={live.dfdvx.change_24h} />
-              </span>
+            <span className="hidden sm:inline">
+              <Change v={live.sol.change_24h} />
+              <span className="ml-1 text-xs text-muted-foreground max-xl:hidden">24h</span>
+            </span>
+          </>
+        ) : (
+          <span className="text-muted-foreground">{live ? "Offline" : "Live quotes"}</span>
+        )}
+        <ChevronDown className="hidden size-3.5 text-muted-foreground sm:block" />
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner align="end" sideOffset={14} className="z-50">
+          <Popover.Popup className="w-64 border bg-popover p-4 text-sm shadow-md">
+            <Popover.Title className="mb-3 flex justify-between font-medium">
+              Live prices <span className="text-muted-foreground">24h</span>
+            </Popover.Title>
+            {live?.sol ? (
+              <div className="grid grid-cols-[1fr_auto_auto] gap-x-4 gap-y-1.5 text-right tabular-nums">
+                <span className="text-left">SOL</span>
+                <span>{usd(live.sol.usd)}</span>
+                <Change v={live.sol.change_24h} />
+                {live.dfdvx && (
+                  <>
+                    <span className="text-left">DFDVx</span>
+                    <span>{usd(live.dfdvx.usd)}</span>
+                    <Change v={live.dfdvx.change_24h} />
+                  </>
+                )}
+              </div>
+            ) : (
+              <span className="text-muted-foreground">{live ? "Live prices unavailable" : "Loading…"}</span>
+            )}
+            <div className="mt-3 border-t pt-3 text-xs text-muted-foreground">
+              CoinGecko {updated && `· ${updated.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}`}
             </div>
-          )}
-        </div>
-      )}
-    </div>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
   );
 }

@@ -1,0 +1,102 @@
+// Emit just the type and spacing tokens used by the dashboard. The application
+// owns the theme and the existing Base UI primitives own interaction.
+@use "@carbon/type" as type;
+@use "@carbon/layout" as layout;
+
+@layer base {
+  body {
+    @include type.type-style("body-02");
+  }
+
+  h1 {
+    @include type.type-style("heading-04");
+    @media (min-width: 42rem) {
+      @include type.type-style("heading-05");
+    }
+  }
+}
+
+@layer components {
+  .shell {
+    max-width: 90rem;
+    margin-inline: auto;
+    width: 100%;
+    padding-inline: layout.$spacing-05;
+    @media (min-width: 42rem) {
+      padding-inline: layout.$spacing-07;
+    }
+    @media (min-width: 66rem) {
+      padding-inline: layout.$spacing-09;
+    }
+    @media (min-width: 82rem) {
+      padding-inline: layout.$spacing-10;
+    }
+  }
+
+  .dashboard-split {
+    display: grid;
+    padding-block: layout.$spacing-06;
+    border-block: 1px solid var(--border);
+
+    &:has(> :nth-child(2)) {
+      > :nth-child(2) {
+        border-top: 1px solid var(--border);
+        margin-top: layout.$spacing-06;
+        padding-top: layout.$spacing-06;
+      }
+
+      @media (min-width: 64rem) {
+        grid-template-columns: minmax(0, 2fr) minmax(23rem, 1fr);
+        column-gap: layout.$spacing-07;
+
+        > :nth-child(2) {
+          border-top: 0;
+          margin-top: 0;
+          padding-top: 0;
+          padding-left: layout.$spacing-07;
+          border-left: 1px solid var(--border);
+        }
+      }
+    }
+  }
+
+  .section-heading {
+    @include type.type-style("heading-03");
+  }
+
+  .quote {
+    @include type.type-style("heading-05");
+    font-variant-numeric: tabular-nums;
+
+    @media (min-width: 42rem) {
+      @include type.type-style("heading-06");
+    }
+
+    .presentation & {
+      @media (min-width: 48rem) {
+        @include type.type-style("heading-07");
+      }
+    }
+  }
+
+  .figure {
+    @include type.type-style("heading-04");
+    font-variant-numeric: tabular-nums;
+  }
+
+  .annotation,
+  .exposure .detail {
+    @include type.type-style("label-01");
+    color: var(--muted-foreground);
+  }
+
+  .exposure thead th {
+    @include type.type-style("heading-01");
+    padding-block: layout.$spacing-04;
+  }
+
+  .slide-heading {
+    @include type.type-style("fluid-heading-05", true);
+    text-wrap: balance;
+  }
+}

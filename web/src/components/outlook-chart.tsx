@@ -2,7 +2,6 @@
 
 import { useWidth } from "@/hooks/use-width";
 import { useMemo, useState, type PointerEvent } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { dateText, money, pct, usd } from "@/lib/format";
 import type { Decomposition, Scenario } from "@/lib/outlook";
@@ -49,9 +48,9 @@ type Props = {
 };
 
 const PATHS: { key: Scenario; label: string; color: string; dash?: string; width: number }[] = [
-  { key: "stress_+20", label: "SOL +20%", color: "var(--mark-muted)", dash: "5 4", width: 1.5 },
+  { key: "stress_+20", label: "SOL +20%", color: "var(--low)", dash: "5 4", width: 2 },
   { key: "benchmark", label: "Benchmark", color: "var(--sol)", width: 2.25 },
-  { key: "stress_-20", label: "SOL −20%", color: "var(--mark-muted)", dash: "5 4", width: 1.5 },
+  { key: "stress_-20", label: "SOL −20%", color: "var(--high)", dash: "5 4", width: 2 },
 ];
 
 const DAY = 86_400_000;
@@ -80,11 +79,11 @@ export function OutlookChart({ origin, sol0, solHistory, companies, initial, fix
     if (!c) return null;
     const W = width;
     const narrow = W < 560;
-    const L = 50;
-    const R = narrow ? 86 : 118;
+    const L = narrow ? 48 : 59;
+    const R = narrow ? 98 : 126;
     const top = 22;
     const h1 = narrow ? 140 : 170;
-    const gap = 34;
+    const gap = 42;
     const h2 = narrow ? 160 : 190;
     const H = top + h1 + gap + h2 + 26;
     const solHist = solHistory.filter(([t]) => t <= origin);
@@ -97,7 +96,8 @@ export function OutlookChart({ origin, sol0, solHistory, companies, initial, fix
     const panel = (y0: number, h: number, vals: number[]) => {
       const lo = Math.min(...vals) * 0.94;
       const hi = Math.max(...vals) * 1.05;
-      const Y = (v: number) => y0 + ((Math.log(hi) - Math.log(v)) / (Math.log(hi) - Math.log(lo))) * h;
+      // Round SVG geometry so engine differences in Math.log cannot change hydration.
+      const Y = (v: number) => y0 + Math.round(((Math.log(hi) - Math.log(v)) / (Math.log(hi) - Math.log(lo))) * h * 10) / 10;
       return { y0, h, lo, hi, Y, ticks: logTicks(lo, hi) };
     };
     const solVals = [...solHist.map((p) => p[1]), ...paths.flatMap((p) => p.pts.map((q) => q.sol))];
@@ -115,7 +115,7 @@ export function OutlookChart({ origin, sol0, solHistory, companies, initial, fix
   }, [c, width, solHistory, origin]);
 
   if (!c || !geo) return null;
-  const { W, H, L, R, X, top1, top2, solHist, pxHist, paths, cover, months, dates, lastT } = geo;
+  const { W, H, L, R, narrow, X, top1, top2, solHist, pxHist, paths, cover, months, dates, lastT } = geo;
   const xo = X(origin);
   const bench = c.paths.benchmark?.at(-1);
   const benchSol = bench?.sol ?? null;
@@ -138,13 +138,16 @@ export function OutlookChart({ origin, sol0, solHistory, companies, initial, fix
   };
 
   // end labels, pushed apart so they never overlap
-  const endLabels = (Y: (v: number) => number, get: (p: { sol: number; px: number }) => number, base: number) => {
+  const endLabels = (panel: typeof top1, get: (p: { sol: number; px: number }) => number) => {
     const out = paths.map((p) => {
       const last = p.pts.at(-1)!;
-      return { key: p.key, label: p.label, bench: p.key === "benchmark", v: get(last), y: Y(get(last)), base };
+      return { key: p.key, label: p.label, bench: p.key === "benchmark", v: get(last), y: panel.Y(get(last)), color: p.color };
     });
     out.sort((a, b) => a.y - b.y);
-    for (let i = 1; i < out.length; i++) if (out[i].y - out[i - 1].y < 28) out[i].y = out[i - 1].y + 28;
+    for (let i = 1; i < out.length; i++) out[i].y = Math.max(out[i].y, out[i - 1].y + 33);
+    for (let i = out.length - 1; i >= 0; i--) {
+      out[i].y = Math.min(out[i].y, out[i + 1] ? out[i + 1].y - 33 : panel.y0 + panel.h - 11);
+    }
     return out;
   };
 
@@ -164,23 +167,23 @@ export function OutlookChart({ origin, sol0, solHistory, companies, initial, fix
     const get = (p: { sol: number; px: number }) => (kind === "sol" ? p.sol : p.px);
     return (
       <g>
-        <rect x={xo} y={P.y0} width={W - R - xo} height={P.h} fill="var(--muted)" opacity={0.6} />
+        <rect x={xo} y={P.y0} width={W - R - xo} height={P.h} fill="var(--sol)" opacity={0.055} />
         {P.ticks.map((v) => (
           <g key={v}>
             <line x1={L} x2={W - R} y1={P.Y(v)} y2={P.Y(v)} stroke="var(--grid)" />
-            <text x={L - 6} y={P.Y(v) + 3.5} textAnchor="end" className="fill-muted-foreground text-[10.5px] tabular-nums">
+            <text x={L - 6} y={P.Y(v) + 3.5} textAnchor="end" className="fill-muted-foreground text-xs tabular-nums">
               {money(v)}
             </text>
           </g>
         ))}
-        <text x={L} y={P.y0 - 7} className="fill-muted-foreground text-[11px] font-medium">
+        <text x={L} y={P.y0 - 7} className="fill-muted-foreground text-xs font-medium">
           {kind === "sol" ? "SOL at the US close" : `${c.ticker} share price`}
           <tspan className="font-normal"> · log scale</tspan>
         </text>
         {kind === "sol" && cover && (
           <g>
             <line x1={L} x2={W - R} y1={P.Y(cover)} y2={P.Y(cover)} stroke="var(--high)" strokeDasharray="2 3" strokeWidth={1.25} />
-            <text x={L + 6} y={P.Y(cover) - 5} className="fill-high text-[10.5px] font-medium">
+            <text x={L + 6} y={P.Y(cover) - 5} className="fill-high text-xs font-medium">
               ▲ {c.ticker} cover price {usd(cover, 0)}
             </text>
           </g>
@@ -189,7 +192,7 @@ export function OutlookChart({ origin, sol0, solHistory, companies, initial, fix
           d={hist.map(([t, v], i) => `${i ? "L" : "M"}${X(t).toFixed(1)},${P.Y(v).toFixed(1)}`).join("")}
           fill="none"
           stroke="var(--foreground)"
-          strokeWidth={1.5}
+          strokeWidth={2}
           strokeLinejoin="round"
         />
         {paths.map((p) => (
@@ -207,12 +210,15 @@ export function OutlookChart({ origin, sol0, solHistory, companies, initial, fix
           const last = p.pts.at(-1)!;
           return <circle key={p.key} cx={X(last.t)} cy={P.Y(get(last))} r={p.key === "benchmark" ? 4 : 3} fill={p.color} stroke="var(--card)" strokeWidth={1.5} />;
         })}
-        {endLabels(P.Y, get, v0).map((l) => (
+        {endLabels(P, get).map((l) => (
           <g key={l.key}>
-            <text x={W - R + 10} y={l.y + 1} className={`fill-foreground text-[12px] tabular-nums ${l.bench ? "font-semibold" : "font-medium"}`}>
-              {money(l.v)} <tspan className="fill-muted-foreground font-normal">{pct(l.v / l.base - 1)}</tspan>
+            {Math.abs(l.y - P.Y(l.v)) > 4 && (
+              <line x1={X(lastT) + 3} x2={W - R + 7} y1={P.Y(l.v)} y2={l.y} stroke={l.color} strokeOpacity={.65} />
+            )}
+            <text x={W - R + 10} y={l.y + 1} fill={l.color} fontSize={narrow ? 12 : 14} className="font-semibold tabular-nums">
+              {money(l.v)} <tspan className="fill-muted-foreground font-normal">{pct(l.v / v0 - 1)}</tspan>
             </text>
-            <text x={W - R + 10} y={l.y + 14} className="fill-muted-foreground text-[10.5px]">
+            <text x={W - R + 10} y={l.y + 14} className="fill-muted-foreground text-xs">
               {l.label}
             </text>
           </g>
@@ -236,30 +242,28 @@ export function OutlookChart({ origin, sol0, solHistory, companies, initial, fix
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="min-w-0">
-          <div className="text-[13px] text-muted-foreground">
-            If SOL keeps its {fit ? `last-${fit.window === 365 ? "year" : `${fit.window}-day`}` : ""} drift for 20 sessions, to {dateText(lastT)}
+          <div className="text-sm text-muted-foreground">
+            {fit ? "If SOL keeps its recent drift" : "SOL ±20% scenarios"} · 20 sessions to {dateText(lastT)}
           </div>
-          <div className="mt-0.5 text-lg font-semibold tracking-tight tabular-nums">
+          <div className="mt-0.5 text-xl tabular-nums">
             {benchSol != null ? (
               <>
                 SOL {usd(benchSol)} <span className="font-normal text-muted-foreground">({pct(benchMove)})</span> → {c.ticker} {money(bench?.px)}{" "}
                 <span className="font-normal text-muted-foreground">({pct((bench?.px ?? NaN) / c.close - 1)})</span>
               </>
             ) : (
-              "No benchmark for this session"
+              `${c.ticker} · ${money(c.close)} at the ${dateText(origin, false)} close`
             )}
             {belowAtEnd && (
-              <Badge variant="secondary" className="ml-2 rounded-md bg-high-bg align-middle text-high">
-                ▲ SOL below {c.ticker}&apos;s cover price
-              </Badge>
+              <span className="ml-2 text-sm text-high">Below {c.ticker}&apos;s cover price</span>
             )}
           </div>
         </div>
         {!fixed && companies.length > 1 && (
           <Tabs value={c.ticker} onValueChange={(v) => setTicker(String(v))}>
-            <TabsList>
+            <TabsList variant="line" className="p-0 [&_button:after]:bottom-0 [&_button:after]:bg-sol">
               {companies.map((x) => (
-                <TabsTrigger key={x.ticker} value={x.ticker} className="px-3 font-mono text-[13px]">
+                <TabsTrigger key={x.ticker} value={x.ticker} className="px-3 font-mono text-sm max-[380px]:px-2">
                   {x.ticker}
                 </TabsTrigger>
               ))}
@@ -280,18 +284,18 @@ export function OutlookChart({ origin, sol0, solHistory, companies, initial, fix
         >
           {panelBody(top1, "sol")}
           {panelBody(top2, "px")}
-          <text x={xo + 6} y={top1.y0 + 13} className="fill-muted-foreground text-[10.5px]">
-            next 20 sessions →
+          <text x={xo + 3} y={top1.y0 + 13} className="fill-muted-foreground text-xs">
+            {narrow ? "20d →" : "Next 20 sessions →"}
           </text>
           {months.map((m) => (
-            <text key={m.t} x={X(m.t)} y={H - 6} textAnchor="middle" className="fill-muted-foreground text-[10.5px]">
+            <text key={m.t} x={X(m.t)} y={H - 6} textAnchor="middle" className="fill-muted-foreground text-xs">
               {m.label}
             </text>
           ))}
         </svg>
         {hv && (
           <div
-            className="pointer-events-none absolute top-2 z-10 min-w-40 rounded-lg border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md"
+            className="pointer-events-none absolute top-2 z-10 min-w-40 border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md"
             style={tipX > W / 2 ? { right: W - tipX + 12 } : { left: tipX + 12 }}
           >
             <div className="mb-1 font-medium">{dateText(hv.t)}</div>
@@ -402,15 +406,15 @@ function EvidenceChain({ c, fit, backtest }: { c: OutlookCompany; fit: OutlookFi
     },
   ];
   return (
-    <ol className="grid gap-3 md:grid-cols-3">
+    <ol className="grid gap-6 md:grid-cols-3">
       {steps.map((s) => (
-        <li key={s.n} className="rounded-lg border bg-muted/40 p-3">
+        <li key={s.n} className="border-t pt-3">
           <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
-            <span className="grid size-5 place-items-center rounded-full bg-background text-[11px] font-semibold text-foreground ring-1 ring-border">{s.n}</span>
+            <span className="font-mono text-sm text-sol">{s.n}</span>
             {s.title}
           </div>
-          <div className="mt-1.5 text-base font-semibold tabular-nums">{s.value}</div>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{s.body}</p>
+          <div className="mt-1.5 text-base font-medium tabular-nums">{s.value}</div>
+          <p className="mt-1 text-sm leading-relaxed text-muted-foreground">{s.body}</p>
         </li>
       ))}
     </ol>

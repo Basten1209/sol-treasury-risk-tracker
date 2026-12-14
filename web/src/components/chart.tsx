@@ -67,14 +67,13 @@ export function RangeProvider({ anchor, initial = "1Y", label, children }: { anc
     <RangeContext.Provider value={{ since }}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-xs text-muted-foreground">{label}</div>
-        <div role="group" aria-label="Chart range" className="inline-flex rounded-lg border border-border bg-card p-0.5 text-xs">
+        <div role="group" aria-label="Chart range" className="switcher">
           {(Object.keys(RANGE_DAYS) as RangeKey[]).map((k) => (
             <button
               key={k}
               type="button"
               aria-pressed={k === key}
               onClick={() => setKey(k)}
-              className={`rounded-md px-2.5 py-1 font-medium ${k === key ? "bg-foreground text-background" : "text-muted-foreground hover:text-foreground"}`}
             >
               {k}
             </button>
@@ -115,7 +114,7 @@ function prepare(points: Pt[], since: number | null, step: boolean | undefined):
   return runs;
 }
 
-function niceTicks(lo: number, hi: number, count: number): number[] {
+export function niceTicks(lo: number, hi: number, count: number): number[] {
   const span = hi - lo || Math.abs(hi) || 1;
   const raw = span / count;
   const mag = 10 ** Math.floor(Math.log10(raw));
@@ -140,7 +139,7 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-function timeTicks(t0: number, t1: number, max: number): { t: number; label: string; strong: boolean }[] {
+export function timeTicks(t0: number, t1: number, max: number): { t: number; label: string; strong: boolean }[] {
   const span = t1 - t0;
   const out: { t: number; label: string; strong: boolean }[] = [];
   const hours = [1, 2, 3, 6, 12].find((h) => span / (h * HOUR) <= max);
@@ -271,9 +270,9 @@ export function LineChart({
   const labelled = S.filter((s) => s.endLabel !== false && s.runs.length);
   const yTicks = log ? logTicks(lo, hi) : niceTicks(lo, hi, 4);
   const tickText = yTicks.map((v) => formatValue(format, v));
-  const left = M.left + Math.max(...tickText.map((t) => t.length)) * 6.2 + 6;
+  const left = M.left + Math.max(...tickText.map((t) => t.length)) * 7 + 6;
   const endText = labelled.map((s) => formatValue(format, s.runs[s.runs.length - 1][s.runs[s.runs.length - 1].length - 1].v));
-  const right = Math.max(14, ...endText.map((t) => t.length * 6.6 + 14));
+  const right = Math.max(14, ...endText.map((t) => t.length * 7.2 + 14));
   const W = Math.max(width, 240);
   const pw = W - left - right;
   const ph = height - M.top - M.bottom;
@@ -314,9 +313,9 @@ export function LineChart({
       return { color: s.color, text: endText[i], x: x(p.t), y0: y(p.v), y: y(p.v) };
     })
     .sort((a, b) => a.y - b.y);
-  for (let i = 1; i < ends.length; i++) ends[i].y = Math.max(ends[i].y, ends[i - 1].y + 13);
+  for (let i = 1; i < ends.length; i++) ends[i].y = Math.max(ends[i].y, ends[i - 1].y + 16);
   for (let i = ends.length - 1; i >= 0; i--) {
-    const cap = i === ends.length - 1 ? M.top + ph : ends[i + 1].y - 13;
+    const cap = i === ends.length - 1 ? M.top + ph : ends[i + 1].y - 16;
     ends[i].y = Math.min(ends[i].y, cap);
   }
 
@@ -373,13 +372,13 @@ export function LineChart({
             {yTicks.map((v, i) => (
               <g key={v}>
                 <line x1={left} x2={left + pw} y1={y(v)} y2={y(v)} stroke="var(--grid)" strokeWidth={1} />
-                <text x={left - 6} y={y(v) + 3.5} textAnchor="end" fontSize={10.5} fill="var(--muted-foreground)">
+                <text x={left - 6} y={y(v) + 3.5} textAnchor="end" fontSize={12} fill="var(--muted-foreground)">
                   {tickText[i]}
                 </text>
               </g>
             ))}
             {xTicks.map((tk) => (
-              <text key={tk.t} x={x(tk.t)} y={height - 5} textAnchor="middle" fontSize={10.5} fill="var(--muted-foreground)" fontWeight={tk.strong ? 600 : 400}>
+              <text key={tk.t} x={x(tk.t)} y={height - 5} textAnchor="middle" fontSize={12} fill="var(--muted-foreground)" fontWeight={tk.strong ? 600 : 400}>
                 {tk.label}
               </text>
             ))}
@@ -423,12 +422,12 @@ export function LineChart({
                   })}
             </g>
             {vline && ms(vline.time) >= t0 && ms(vline.time) <= t1 && (
-              <text x={x(ms(vline.time)) + 4} y={M.top + 9} fontSize={10} fill="var(--muted-foreground)">
+              <text x={x(ms(vline.time)) + 4} y={M.top + 9} fontSize={12} fill="var(--muted-foreground)">
                 {vline.label}
               </text>
             )}
             {refs.map((r) => (
-              <text key={`reflabel-${r.label}`} x={left + 4} y={y(r.value) - 4} fontSize={10} fill="var(--muted-foreground)" stroke="var(--card)" strokeWidth={3} paintOrder="stroke">
+              <text key={`reflabel-${r.label}`} x={left + 4} y={y(r.value) - 4} fontSize={12} fill="var(--muted-foreground)" stroke="var(--card)" strokeWidth={3} paintOrder="stroke">
                 {r.label}
               </text>
             ))}
@@ -436,7 +435,7 @@ export function LineChart({
               <g key={i}>
                 <circle cx={e.x} cy={e.y0} r={3.5} fill={css(e.color)} stroke="var(--card)" strokeWidth={1.5} />
                 {Math.abs(e.y - e.y0) > 2 && <line x1={e.x + 4} x2={left + pw + 5} y1={e.y0} y2={e.y} stroke="var(--axis)" strokeWidth={1} />}
-                <text x={left + pw + 8} y={e.y + 3.5} fontSize={11} fontWeight={600} fill="var(--foreground)">
+                <text x={left + pw + 8} y={e.y + 3.5} fontSize={12} fontWeight={600} fill="var(--foreground)">
                   {e.text}
                 </text>
               </g>
@@ -464,7 +463,7 @@ export function LineChart({
         )}
         {readout && readout.rows.length > 0 && (
           <div
-            className="pointer-events-none absolute top-1 z-10 min-w-36 rounded-lg border border-border bg-card px-2.5 py-2 text-xs shadow-lg"
+            className="pointer-events-none absolute top-1 z-10 min-w-36 border border-border bg-card px-2.5 py-2 text-xs shadow-lg"
             style={x(readout.t) > left + pw / 2 ? { right: W - x(readout.t) + 10 } : { left: x(readout.t) + 10 }}
           >
             <div className="mb-1 text-muted-foreground">{dateLabel(readout.t, intraday)}</div>

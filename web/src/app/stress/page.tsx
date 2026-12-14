@@ -17,39 +17,41 @@ export default async function StressPage() {
 
   return (
     <div className="space-y-6">
-      <section className="max-w-3xl space-y-2">
-        <h1 className="text-[26px] font-semibold leading-tight tracking-tight">Stress test: what if SOL moves?</h1>
-        <p className="text-sm leading-relaxed text-muted-foreground">
-          SOL closed at {usd(solOrigin)} on {dateText(data.origin)}. Each column takes SOL to a new level over 20 sessions along a straight path
-          (in log terms); each cell is what the share-price model returns for that path.{" "}
-          {line
-            ? "The model is one line: last price × (SOL ratio)^β, β being the 60-session β shrunk toward 1, with a band from the residual volatility. Given the SOL path that happened, it had the lowest 20-session error in the backtest."
-            : blended
-              ? "The model averages Chronos-2, a pretrained time-series model given the SOL path as a known future input, with a β line (last price + β × the SOL move)."
-              : "The model is Chronos-2, a pretrained time-series model given the SOL path as a known future input."}
+      <section className="space-y-2">
+        <h1>SOL stress test</h1>
+        <p className="text-base leading-relaxed text-muted-foreground">
+          SOL closed at <strong className="font-medium text-foreground">{usd(solOrigin)}</strong> on {dateText(data.origin)}.
+          Compare seven paths over the next 20 trading sessions.
         </p>
       </section>
 
       <Card
-        title="Share price after 20 sessions, by SOL path"
-        subtitle="Large figure: median change in the share price. Below it: the 80% range, then the mNAV (EV) at the median. Debt does not fall with SOL, so mNAV usually rises when SOL falls."
+        title="Share prices by SOL scenario"
+        subtitle="Switch between returns and prices. Each cell shows the median, the 80% range and enterprise-value mNAV."
         action={<span className="font-mono text-muted-foreground">{data.model_ver}</span>}
       >
         <StressMatrix data={data} />
         <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block h-3 w-10 rounded-sm" style={{ background: "linear-gradient(90deg, color-mix(in srgb, var(--high) 34%, transparent), transparent 50%, color-mix(in srgb, var(--chart-2) 34%, transparent))" }} />
+            <span className="inline-block h-3 w-10" style={{ background: "linear-gradient(90deg, color-mix(in srgb, var(--high) 34%, transparent), transparent 50%, color-mix(in srgb, var(--chart-2) 34%, transparent))" }} />
             −50% … 0 … +50% share price
           </span>
           <span>
             <span className="text-high">▲</span> SOL ends below the company&apos;s cover price
           </span>
-          <span>Hover a cell for prices.</span>
         </div>
       </Card>
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card title="How to read it">
+      <div className="grid gap-8 lg:grid-cols-2">
+        <Card title="Reading the scenarios">
+          <p className="mb-3 text-sm leading-relaxed">
+            Each path is straight in log prices. {line
+              ? "The model multiplies the closing price by the SOL price ratio raised to β, with the 60-session β shrunk toward 1. The range reflects residual volatility."
+              : blended
+                ? "The model averages Chronos-2 with a β line using the same SOL path."
+                : "Chronos-2 uses the specified SOL path as a known input."}
+            {" "}Debt stays fixed, so enterprise-value mNAV can rise as SOL falls.
+          </p>
           <ul className="list-disc space-y-2 pl-5 text-sm leading-relaxed">
             <li>
               <strong className="font-medium">Across a row</strong> is the company&apos;s sensitivity to SOL. The elasticity column is that slope: the
@@ -66,7 +68,7 @@ export default async function StressPage() {
             </li>
           </ul>
         </Card>
-        <Card title="What this is not">
+        <Card title="Assumptions and limits">
           <ul className="list-disc space-y-2 pl-5 text-sm leading-relaxed">
             {data.frequency && (
               <li>

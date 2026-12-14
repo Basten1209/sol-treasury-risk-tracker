@@ -39,18 +39,18 @@ function status(p: { cm: number | null; netCash: boolean }): Status {
 export function RiskMap({ companies, bands, sol }: { companies: RiskMapCompany[]; bands: DrawdownBandLite[]; sol: number }) {
   const [box, W] = useWidth(640);
   const [hover, setHover] = useState<string | null>(null);
-  const narrow = W < 520;
+  const narrow = W < 640;
   const H = narrow ? 300 : 340;
   const L = 44;
-  const strip = narrow ? 0 : 74;
-  const lane = 64;
+  const strip = narrow ? 0 : 92;
+  const lane = narrow ? 64 : 76;
   const R = strip + 8;
-  const t = 26;
-  const b = 40;
+  const t = narrow ? 12 : 32;
+  const b = narrow ? 28 : 40;
   const plotR = W - R;
   const laneX0 = plotR - lane;
   const X = (v: number) => L + ((Math.max(X_LO, Math.min(X_HI, v)) - X_LO) / (X_HI - X_LO)) * (laneX0 - 10 - L);
-  const Y = (v: number) => t + ((Math.log(Y_HI) - Math.log(Math.max(Y_LO, Math.min(Y_HI, v)))) / (Math.log(Y_HI) - Math.log(Y_LO))) * (H - t - b);
+  const Y = (v: number) => t + Math.round(((Math.log(Y_HI) - Math.log(Math.max(Y_LO, Math.min(Y_HI, v)))) / (Math.log(Y_HI) - Math.log(Y_LO))) * (H - t - b) * 10) / 10;
   const laneMid = laneX0 + lane / 2;
   const pos = (p: { cm: number | null; mnav: number | null; netCash: boolean }, i: number) =>
     [p.netCash ? laneMid + (i - 1.5) * 7 : X(p.cm ?? X_HI), Y(p.mnav as number)] as const;
@@ -59,47 +59,58 @@ export function RiskMap({ companies, bands, sol }: { companies: RiskMapCompany[]
 
   return (
     <div ref={box} className="relative">
+      {narrow && (
+        <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+          <span className="text-high">▲ Below cover</span>
+          <span className="text-medium">◆ ≤30% room</span>
+          <span className="text-low">● Net cash</span>
+        </div>
+      )}
       <svg width="100%" viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full" role="img" aria-label="Risk map: room before the cover price against mNAV on market cap">
         <rect x={X(X_LO)} y={t} width={X(0) - X(X_LO)} height={H - t - b} fill="var(--high-bg)" />
         <rect x={X(0)} y={t} width={X(0.3) - X(0)} height={H - t - b} fill="var(--medium-bg)" />
         <rect x={laneX0} y={t} width={lane} height={H - t - b} fill="var(--low-bg)" />
-        <text x={X(X_LO) + 6} y={t + 14} className="fill-high text-[10.5px] font-medium">
+        {!narrow && <g>
+        <text x={X(X_LO) + 6} y={t + 14} className="fill-high text-xs font-medium">
           ▲ Below cover price
         </text>
-        <text x={(X(0) + X(0.3)) / 2} y={t + 14} textAnchor="middle" className="fill-medium text-[10.5px] font-medium">
+        <text x={(X(0) + X(0.3)) / 2} y={t + 14} textAnchor="middle" className="fill-medium text-xs font-medium">
           ◆ ≤30% room
         </text>
-        <text x={laneMid} y={t + 14} textAnchor="middle" className="fill-low text-[10.5px] font-medium">
+        <text x={laneMid} y={t + 14} textAnchor="middle" className="fill-low text-xs font-medium">
           ● Net cash
         </text>
+        </g>}
         {[0.25, 0.5, 1, 2].map((v) => (
           <g key={v}>
             <line x1={L} x2={plotR} y1={Y(v)} y2={Y(v)} stroke={v === 1 ? "var(--axis)" : "var(--grid)"} strokeDasharray={v === 1 ? undefined : "3 3"} />
-            <text x={L - 6} y={Y(v) + 3.5} textAnchor="end" className="fill-muted-foreground text-[10.5px] tabular-nums">
+            <text x={L - 6} y={Y(v) + 3.5} textAnchor="end" className="fill-muted-foreground text-xs tabular-nums">
               {v}×
             </text>
           </g>
         ))}
-        <text x={laneX0 - 14} y={Y(1) - 5} textAnchor="end" className="fill-muted-foreground text-[10.5px]">
+        <text x={laneX0 - 14} y={Y(1) - 5} textAnchor="end" className="fill-muted-foreground text-xs">
           1× = valued at its SOL
         </text>
-        {[-0.6, -0.4, -0.2, 0, 0.2, 0.4, 0.6, 0.8].map((v) => (
-          <text key={v} x={X(v)} y={H - b + 15} textAnchor="middle" className="fill-muted-foreground text-[10.5px] tabular-nums">
+        {(W < 364 ? [-0.6, 0, 0.6] : narrow ? [-0.6, -0.3, 0, 0.3, 0.6, 0.9] : [-0.6, -0.4, -0.2, 0, 0.2, 0.4, 0.6, 0.8]).map((v) => (
+          <text key={v} x={X(v)} y={H - b + 15} textAnchor="middle" className="fill-muted-foreground text-xs tabular-nums">
             {v === 0 ? "0" : `${v < 0 ? "+" : "−"}${Math.abs(v * 100)}%`}
           </text>
         ))}
-        <text x={X(-0.35)} y={H - 6} textAnchor="middle" className="fill-muted-foreground text-[10.5px]">
+        {!narrow && <g>
+        <text x={X(-0.35)} y={H - 6} textAnchor="middle" className="fill-muted-foreground text-xs">
           ← SOL must rise this much
         </text>
-        <text x={X(0.45)} y={H - 6} textAnchor="middle" className="fill-muted-foreground text-[10.5px]">
+        <text x={X(0.45)} y={H - 6} textAnchor="middle" className="fill-muted-foreground text-xs">
           SOL can fall this much →
         </text>
+        </g>}
         {!narrow && (
           <g>
-            <text x={plotR + 10} y={t - 14} className="fill-muted-foreground text-[10px]">
+            <text x={plotR + 10} y={t - 17} className="fill-muted-foreground text-xs">
               median max
             </text>
-            <text x={plotR + 10} y={t - 3} className="fill-muted-foreground text-[10px]">
+            <text x={plotR + 10} y={t - 3} className="fill-muted-foreground text-xs">
               drawdown, 20d
             </text>
             {bands.map((band) => {
@@ -108,10 +119,10 @@ export function RiskMap({ companies, bands, sol }: { companies: RiskMapCompany[]
               if (y2 - y1 < 4 || band.p50 == null) return null;
               return (
                 <g key={band.lo}>
-                  <rect x={plotR + 10} y={y1 + 1} width={18} height={y2 - y1 - 2} rx={2} fill="var(--foreground)" opacity={0.06 + (Math.abs(band.p50) / maxDd) * 0.36}>
+                  <rect x={plotR + 10} y={y1 + 1} width={18} height={y2 - y1 - 2} fill="var(--foreground)" opacity={0.06 + (Math.abs(band.p50) / maxDd) * 0.36}>
                     <title>{`mNAV ${band.lo}–${band.hi ?? "∞"}×: median 20-session max drawdown ${pct(band.p50)}`}</title>
                   </rect>
-                  <text x={plotR + 33} y={(y1 + y2) / 2 + 3.5} className="fill-muted-foreground text-[10.5px] tabular-nums">
+                  <text x={plotR + 33} y={(y1 + y2) / 2 + 3.5} className="fill-muted-foreground text-xs tabular-nums">
                     {pct(band.p50)}
                   </text>
                 </g>
@@ -132,7 +143,12 @@ export function RiskMap({ companies, bands, sol }: { companies: RiskMapCompany[]
                 <circle key={j} cx={q.xy[0]} cy={q.xy[1]} r={j === 0 ? 3 : 1.75} fill={j === 0 ? "var(--card)" : "var(--mark-muted)"} stroke="var(--mark-muted)" strokeWidth={j === 0 ? 1.25 : 0} />
               ))}
               <circle cx={end.xy[0]} cy={end.xy[1]} r={6.5} fill={s.fill} stroke="var(--card)" strokeWidth={2} />
-              <text x={end.p.netCash ? end.xy[0] : end.xy[0] + 10} y={end.p.netCash ? end.xy[1] - 12 : end.xy[1] + 4} textAnchor={end.p.netCash ? "middle" : "start"} paintOrder="stroke" stroke="var(--card)" strokeWidth={3} strokeLinejoin="round" className="fill-foreground font-mono text-[12px] font-semibold">
+              <text
+                x={end.p.netCash ? end.xy[0] : narrow ? Math.max(L + 14, end.xy[0]) : end.xy[0] + (end.xy[0] > laneX0 - 50 ? -10 : 10)}
+                y={end.xy[1] + (end.p.netCash || narrow ? -13 : 4)}
+                textAnchor={end.p.netCash || narrow ? "middle" : end.xy[0] > laneX0 - 50 ? "end" : "start"}
+                paintOrder="stroke" stroke="var(--card)" strokeWidth={3} strokeLinejoin="round" className="fill-foreground font-mono text-xs font-semibold"
+              >
                 {c.ticker}
               </text>
               <circle cx={end.xy[0]} cy={end.xy[1]} r={16} fill="transparent" onPointerEnter={() => setHover(c.ticker)} onPointerLeave={() => setHover(null)} />
@@ -140,6 +156,7 @@ export function RiskMap({ companies, bands, sol }: { companies: RiskMapCompany[]
           );
         })}
       </svg>
+      {narrow && <div className="text-center text-xs text-muted-foreground">SOL move to reach cover</div>}
       {hv &&
         (() => {
           const pts = hv.trail.filter((p) => p.mnav != null);
@@ -149,8 +166,8 @@ export function RiskMap({ companies, bands, sol }: { companies: RiskMapCompany[]
           const [x, y] = pos(now, companies.indexOf(hv));
           return (
             <div
-              className="pointer-events-none absolute z-10 w-60 rounded-lg border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md"
-              style={{ top: Math.min(y + 12, H - 110), ...(x > W / 2 ? { right: W - x + 12 } : { left: x + 12 }) }}
+              className="pointer-events-none absolute z-10 w-60 border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md"
+              style={{ top: Math.min(y + 12, H - 110), left: Math.min(W - 240, Math.max(0, x - 120)) }}
             >
               <div className="font-mono font-semibold">{hv.ticker}</div>
               <div className="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 tabular-nums">

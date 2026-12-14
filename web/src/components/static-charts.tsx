@@ -102,7 +102,7 @@ export function ForestPlot({
             ))}
             {r.lo != null && r.hi != null && <line x1={x(r.lo)} x2={x(r.hi)} y1={cy} y2={cy} stroke={c} strokeWidth={2} strokeLinecap="round" />}
             {r.est != null && <circle cx={x(r.est)} cy={cy} r={4.5} fill={c} stroke="var(--card)" strokeWidth={1.5} />}
-            <text x={width} y={cy + 4} textAnchor="end" fontSize={11} fontWeight={r.strong ? 600 : 400} fill={r.tone === "neutral" || r.tone == null ? "var(--muted-foreground)" : "var(--foreground)"} style={{ fontVariantNumeric: "tabular-nums" }}>
+            <text x={width} y={cy + 4} textAnchor="end" fontSize={12} fontWeight={r.strong ? 600 : 400} fill={r.tone === "neutral" || r.tone == null ? "var(--muted-foreground)" : "var(--foreground)"} style={{ fontVariantNumeric: "tabular-nums" }}>
               {r.text ?? (r.est == null ? "–" : `${format(r.est)}${r.lo != null && r.hi != null ? ` [${format(r.lo)}, ${format(r.hi)}]` : ""}`)}
             </text>
           </g>
@@ -147,13 +147,13 @@ export function BarRows({
               {r.label}
             </text>
             {r.value != null && (
-              <rect x={labelWidth} y={cy - 5} width={Math.max(1, x(r.value) - labelWidth)} height={10} rx={3} fill={r.tone === "accent" ? "var(--sol)" : "var(--mark-muted)"} />
+              <rect x={labelWidth} y={cy - 5} width={Math.max(1, x(r.value) - labelWidth)} height={10} fill={r.tone === "accent" ? "var(--sol)" : "var(--mark-muted)"} />
             )}
-            <text x={r.value != null ? x(r.value) + 6 : labelWidth} y={cy + 4} fontSize={11} fontWeight={r.strong ? 600 : 400} fill="var(--foreground)" style={{ fontVariantNumeric: "tabular-nums" }}>
+            <text x={r.value != null ? x(r.value) + 6 : labelWidth} y={cy + 4} fontSize={12} fontWeight={r.strong ? 600 : 400} fill="var(--foreground)" style={{ fontVariantNumeric: "tabular-nums" }}>
               {r.value == null ? "–" : (r.text ?? format(r.value))}
             </text>
             {r.note && (
-              <text x={width} y={cy + 4} textAnchor="end" fontSize={11} fill="var(--muted-foreground)">
+              <text x={width} y={cy + 4} textAnchor="end" fontSize={12} fill="var(--muted-foreground)">
                 {r.note}
               </text>
             )}
@@ -242,7 +242,7 @@ export function XYChart({
         {marks.map((mk) => (
           <g key={mk.label}>
             <circle cx={x(mk.x)} cy={y(mk.y)} r={4.5} fill={css(mk.color ?? "--foreground")} stroke="var(--card)" strokeWidth={1.5} />
-            <text x={x(mk.x) + 7} y={y(mk.y) - 6} fontSize={11} fontWeight={600} fill="var(--foreground)" stroke="var(--card)" strokeWidth={3} paintOrder="stroke">
+            <text x={x(mk.x) + 7} y={y(mk.y) - 6} fontSize={12} fontWeight={600} fill="var(--foreground)" stroke="var(--card)" strokeWidth={3} paintOrder="stroke">
               {mk.label}
             </text>
           </g>
@@ -312,7 +312,7 @@ export function Legend({ items }: { items: { name: string; color: string; dashed
       {items.map((s) => (
         <span key={s.name} className="inline-flex items-center gap-1.5">
           {s.swatch ? (
-            <span className="inline-block h-2.5 w-3 rounded-sm" style={{ background: s.color.startsWith("--") ? `var(${s.color})` : s.color }} />
+            <span className="inline-block h-2.5 w-3 " style={{ background: s.color.startsWith("--") ? `var(${s.color})` : s.color }} />
           ) : (
             <svg width={16} height={6} aria-hidden>
               <line x1={0} x2={16} y1={3} y2={3} stroke={s.color.startsWith("--") ? `var(${s.color})` : s.color} strokeWidth={2} strokeDasharray={s.dashed ? "4 3" : undefined} />
@@ -361,7 +361,7 @@ export function ShareBars({
           const w = Math.min(24, band - 14);
           return (
             <g key={l}>
-              <rect x={cx - w / 2} y={y(observed[i])} width={w} height={Math.max(0, y(0) - y(observed[i]))} rx={3} fill="var(--sol)">
+              <rect x={cx - w / 2} y={y(observed[i])} width={w} height={Math.max(0, y(0) - y(observed[i]))} fill="var(--sol)">
                 <title>{`${l}: observed ${(observed[i] * 100).toFixed(0)}%, expected ${(expected[i] * 100).toFixed(0)}%`}</title>
               </rect>
               <line x1={cx - w / 2 - 4} x2={cx + w / 2 + 4} y1={y(expected[i])} y2={y(expected[i])} stroke="var(--foreground)" strokeWidth={2} />
@@ -380,7 +380,7 @@ export function ShareBars({
       </svg>
       <div className="mt-1 flex flex-wrap gap-x-4 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block h-2.5 w-3 rounded-sm bg-sol" /> observed share (%)
+          <span className="inline-block h-2.5 w-3  bg-sol" /> observed share (%)
         </span>
         <span className="inline-flex items-center gap-1.5">
           <svg width={16} height={6} aria-hidden>
@@ -403,12 +403,12 @@ export function Flow({ stages }: { stages: FlowStage[] }) {
     <ol className="grid gap-2 lg:grid-flow-col lg:auto-cols-fr lg:gap-0">
       {stages.map((s, i) => (
         <li key={s.title} className="relative flex lg:pr-5 lg:last:pr-0">
-          <div className={`flex-1 rounded-lg border p-3 ${s.tone === "accent" ? "border-sol/50 bg-sol/5" : "border-border bg-muted/50"}`}>
+          <div className={`flex-1 border-t pt-3 ${s.tone === "accent" ? "border-sol" : "border-axis"}`}>
             <div className="flex items-baseline gap-2">
-              <span className="text-[10px] font-semibold text-muted-foreground">{i + 1}</span>
+              <span className="font-mono text-sm text-sol">{i + 1}</span>
               <span className="text-sm font-semibold">{s.title}</span>
             </div>
-            <div className="mt-0.5 text-[11px] leading-snug text-muted-foreground">{s.subtitle}</div>
+            <div className="mt-0.5 text-xs leading-snug text-muted-foreground">{s.subtitle}</div>
             <ul className="mt-2 space-y-0.5 text-xs leading-snug">
               {s.lines.map((l, j) => (
                 <li key={j}>{l}</li>

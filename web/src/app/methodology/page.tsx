@@ -3,7 +3,7 @@ import Link from "next/link";
 import { ExperimentTables } from "@/components/experiments";
 import { NoData } from "@/components/no-data";
 import { BarRows, Flow, ForestPlot, ShareBars, XYChart, type ForestRow } from "@/components/static-charts";
-import { Card, Chip } from "@/components/kit";
+import { Card, Status } from "@/components/kit";
 import { getMethodology, type Build, type ConditionalScore, type ValidationRow } from "@/lib/data";
 import { bandLabel, leadValuation, valuationEvidence } from "@/lib/evidence";
 import { ageText, dateText, money, num, pct, rhoText, usd } from "@/lib/format";
@@ -200,7 +200,7 @@ function LiveScores({ rows }: { rows: ConditionalScore[] }) {
           })}
         </tbody>
       </table>
-      <div className="-mx-4 max-h-80 overflow-auto sm:mx-0">
+      <div className="max-h-80 overflow-auto">
         <table className="w-full min-w-[34rem] text-sm">
           <thead className="sticky top-0 bg-card">
             <tr className="border-b border-border text-xs text-muted-foreground">
@@ -246,14 +246,14 @@ function DataQuality({ build }: { build: Build }) {
   const checks = [...build.checks].filter((c) => c.name !== "coingecko_mnav_reference").sort((a, b) => rank(a) - rank(b));
   const session = Date.parse(build.finished_at);
   return (
-    <div className="grid gap-6 lg:grid-cols-[1.6fr_1fr]">
+    <div className="grid grid-cols-1 gap-6 [overflow-wrap:anywhere] lg:grid-cols-[1.6fr_1fr]">
       <ul className="space-y-2 text-sm">
         {checks.map((c) => {
           const lines = c.ok ? [] : describe(c.name, c.detail);
           return (
             <li key={c.name} className="flex gap-2.5">
               <span className="mt-0.5 shrink-0">
-                {c.ok ? <Chip tone="good">ok</Chip> : c.severity === "fatal" ? <Chip tone="critical">failed</Chip> : c.severity === "info" ? <Chip>note</Chip> : <Chip tone="warning">check</Chip>}
+                {c.ok ? <Status tone="good">ok</Status> : c.severity === "fatal" ? <Status tone="critical">failed</Status> : c.severity === "info" ? <Status>note</Status> : <Status tone="warning">check</Status>}
               </span>
               <div className="min-w-0">
                 <div>{CHECK_NAME[c.name] ?? c.name.replaceAll("_", " ")}</div>
@@ -337,14 +337,13 @@ export default async function MethodologyPage() {
   return (
     <div className="space-y-6">
       <section className="space-y-3">
-        <h1 className="text-[26px] font-semibold leading-tight tracking-tight">Methodology and track record</h1>
-        <p className="max-w-3xl text-sm leading-relaxed text-muted-foreground">
-          Where every number comes from, how it is defined, and how far to trust it. Each measure on the dashboard is tested against what
-          happened next, and the tests are published here whether or not they came out in its favor.
+        <h1>Methodology and track record</h1>
+        <p className="max-w-4xl text-base leading-relaxed text-muted-foreground">
+          Trace each metric to its source and see how it performed against later market data. We publish the results even when a test fails.
         </p>
-        <nav aria-label="On this page" className="flex flex-wrap gap-1.5 text-xs">
+        <nav aria-label="On this page" className="flex flex-wrap gap-x-5 gap-y-2 pt-2 text-sm">
           {TOC.map(([href, label]) => (
-            <a key={href} href={href} className="rounded-full border border-border bg-card px-2.5 py-1 text-muted-foreground hover:border-sol hover:text-foreground">
+            <a key={href} href={href} className="text-sol hover:underline">
               {label}
             </a>
           ))}
@@ -353,7 +352,7 @@ export default async function MethodologyPage() {
 
       <Card
         id="pipeline"
-        title="The pipeline"
+        title="From source to dashboard"
         subtitle="A scheduled batch pipeline into one PostgreSQL database. Raw responses are kept, so every table downstream can be rebuilt from them."
         action={build && <span className="text-muted-foreground">build for the {dateText(build.as_of_session)} close</span>}
       >
@@ -430,7 +429,7 @@ export default async function MethodologyPage() {
       </Card>
 
       <Card id="metrics" title="Metrics">
-        <div className="-mx-4 overflow-x-auto sm:mx-0">
+        <div className="overflow-x-auto">
           <table className="w-full min-w-[44rem] text-sm">
             <tbody>
               {METRICS.map(([name, formula, note]) => (
@@ -485,7 +484,7 @@ export default async function MethodologyPage() {
         </div>
         <details className="mt-4">
           <summary className="cursor-pointer text-xs font-medium text-sol">Numbers, including the 20-session return in excess of β × SOL</summary>
-          <div className="-mx-4 mt-2 overflow-x-auto sm:mx-0">
+          <div className="mt-2 overflow-x-auto">
             <table className="w-full min-w-[52rem] text-sm">
               <thead>
                 <tr className="border-b border-border text-xs text-muted-foreground">
@@ -809,7 +808,7 @@ export default async function MethodologyPage() {
           </div>
           <details className="mt-4">
             <summary className="cursor-pointer text-xs font-medium text-sol">Every variant at 5, 10 and 20 sessions</summary>
-            <div className="-mx-4 mt-2 overflow-x-auto sm:mx-0">
+            <div className="mt-2 overflow-x-auto">
               <table className="w-full min-w-[44rem] text-sm">
                 <thead>
                   <tr className="border-b border-border text-xs text-muted-foreground">

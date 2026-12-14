@@ -1,12 +1,7 @@
 import type { ReactNode } from "react";
-import { Badge } from "@/components/ui/badge";
-import { CardAction, CardContent, CardDescription, CardHeader, CardTitle, Card as UiCard } from "@/components/ui/card";
 import { riskLevel } from "@/lib/format";
 
-// The dashboard's building blocks on shadcn/ui: a titled card, a status badge and a headline
-// figure. Pages use these rather than the ui/ primitives so the hierarchy stays the same
-// everywhere: a card title says what the figure answers, the description says how to read it.
-
+// A report section has a heading and a rule. All plots align to the page grid.
 export function Card({
   title,
   subtitle,
@@ -26,79 +21,80 @@ export function Card({
   eyebrow?: ReactNode;
 }) {
   return (
-    <UiCard id={id} className={`min-w-0 scroll-mt-20 gap-4 py-5 [--card-spacing:--spacing(5)] ${className}`}>
+    <section id={id} className={`flex min-w-0 flex-col gap-4 border-t pt-5 text-sm ${className}`}>
       {(title || action || subtitle) && (
-        <CardHeader>
-          {eyebrow && <div className="text-xs font-medium text-muted-foreground">{eyebrow}</div>}
-          {title && <CardTitle className="text-base font-semibold tracking-tight">{title}</CardTitle>}
-          {subtitle && <CardDescription className="max-w-4xl text-[13px] leading-relaxed">{subtitle}</CardDescription>}
-          {action && <CardAction className="text-xs text-muted-foreground">{action}</CardAction>}
-        </CardHeader>
+        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+          <div className="min-w-0 flex-1 basis-80 space-y-1">
+            {eyebrow && <div className="annotation">{eyebrow}</div>}
+            {title && <h2 className="section-heading">{title}</h2>}
+            {subtitle && <div className="max-w-4xl leading-relaxed text-muted-foreground">{subtitle}</div>}
+          </div>
+          {action && <div className="annotation max-w-44 break-words max-sm:max-w-full">{action}</div>}
+        </div>
       )}
-      <CardContent>{children}</CardContent>
-    </UiCard>
+      <div className="min-w-0">{children}</div>
+    </section>
   );
 }
 
 export type Tone = "critical" | "warning" | "good" | "accent" | "neutral";
 
-const TONE: Record<Tone, { bar: string; chip: string; mark: string }> = {
-  critical: { bar: "bg-high", chip: "bg-high-bg text-high", mark: "▲" },
-  warning: { bar: "bg-medium", chip: "bg-medium-bg text-medium", mark: "◆" },
-  good: { bar: "bg-low", chip: "bg-low-bg text-low", mark: "●" },
-  accent: { bar: "bg-sol", chip: "bg-sol/10 text-sol", mark: "✓" },
-  neutral: { bar: "bg-border", chip: "bg-secondary text-secondary-foreground", mark: "" },
+const TONE: Record<Tone, string> = {
+  critical: "text-high",
+  warning: "text-medium",
+  good: "text-low",
+  accent: "text-sol",
+  neutral: "text-foreground",
 };
 
-/** Status label: a shape and a word, never color alone. */
-export function Chip({ tone = "neutral", children, title }: { tone?: Tone; children: ReactNode; title?: string }) {
-  const t = TONE[tone];
+/** Display the status as text so it stays readable without color. */
+export function Status({ tone = "neutral", children, title }: { tone?: Tone; children: ReactNode; title?: string }) {
   return (
-    <Badge title={title} variant="secondary" className={`rounded-md ${t.chip}`}>
-      {t.mark && (
-        <span aria-hidden className="text-[8px]">
-          {t.mark}
-        </span>
-      )}
+    <span title={title} className={`font-sans font-medium ${TONE[tone]}`}>
       {children}
-    </Badge>
-  );
-}
-
-/** A headline figure: what it is, the number, and one line that says why it matters. */
-export function Stat({ label, value, hint, tone = "neutral", chip }: { label: string; value: ReactNode; hint?: ReactNode; tone?: Tone; chip?: ReactNode }) {
-  return (
-    <UiCard size="sm" className="relative gap-1 px-4 py-3.5">
-      {tone !== "neutral" && <span aria-hidden className={`absolute inset-y-3 left-0 w-0.5 rounded-r ${TONE[tone].bar}`} />}
-      <div className="flex items-center justify-between gap-2">
-        <div className="text-xs font-medium text-muted-foreground">{label}</div>
-        {chip}
-      </div>
-      <div className="text-2xl font-semibold tracking-tight tabular-nums">{value}</div>
-      {hint && <div className="text-xs leading-snug text-muted-foreground">{hint}</div>}
-    </UiCard>
-  );
-}
-
-const LEVEL_CLASS = {
-  low: "bg-low-bg text-low",
-  medium: "bg-medium-bg text-medium",
-  high: "bg-high-bg text-high",
-  none: "bg-border/40 text-muted-foreground",
-} as const;
-
-export function RiskBadge({ score }: { score: number | null | undefined }) {
-  const level = riskLevel(score);
-  return (
-    <span className={`inline-flex min-w-11 justify-center rounded-md px-2 py-0.5 text-sm font-semibold ${LEVEL_CLASS[level]}`}>
-      {score == null ? "–" : Math.round(score)}
     </span>
   );
 }
 
+export function Stat({
+  label,
+  value,
+  hint,
+  tone = "neutral",
+  chip,
+}: {
+  label: string;
+  value: ReactNode;
+  hint?: ReactNode;
+  tone?: Tone;
+  chip?: ReactNode;
+}) {
+  return (
+    <div className="space-y-1 border-t pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 text-sm text-muted-foreground">
+        <span>{label}</span>
+        {chip}
+      </div>
+      <div className={`figure ${TONE[tone]}`}>{value}</div>
+      {hint && <div className="annotation">{hint}</div>}
+    </div>
+  );
+}
+
+const LEVEL_CLASS = {
+  low: "text-low",
+  medium: "text-medium",
+  high: "text-high",
+  none: "text-muted-foreground",
+} as const;
+
+export function RiskBadge({ score }: { score: number | null | undefined }) {
+  return <span className={`font-mono text-sm ${LEVEL_CLASS[riskLevel(score)]}`}>{score == null ? "–" : Math.round(score)}</span>;
+}
+
 export function CohortTag({ cohort }: { cohort: string }) {
-  const label = { core: "core", case: "case study", display: "small", optional: "CAD filer" }[cohort] ?? cohort;
-  return <span className="rounded border border-border px-1.5 py-px text-[10px] uppercase tracking-wide text-muted-foreground">{label}</span>;
+  const label = { core: "Core", case: "Case study", display: "Small", optional: "CAD filer" }[cohort] ?? cohort;
+  return <span className="text-foreground">{label}</span>;
 }
 
 /** Inline SVG line scaled to its own range, with a dot on the latest value and an optional reference level. */
@@ -131,7 +127,14 @@ export function Sparkline({
   });
   const last = end as [number, number] | null;
   return (
-    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} className="shrink-0" role="img" aria-label={`${label}: from ${vals[0].toFixed(2)} to ${vals[vals.length - 1].toFixed(2)}`}>
+    <svg
+      width={width}
+      height={height}
+      viewBox={`0 0 ${width} ${height}`}
+      className="min-w-0 shrink"
+      role="img"
+      aria-label={`${label}: from ${vals[0].toFixed(2)} to ${vals[vals.length - 1].toFixed(2)}`}
+    >
       {reference != null && <line x1={0} x2={w} y1={y(reference)} y2={y(reference)} stroke="var(--axis)" strokeDasharray="2 3" strokeWidth={1} />}
       <path d={d} fill="none" stroke="var(--sol)" strokeWidth={1.5} strokeLinejoin="round" />
       {last && <circle cx={last[0]} cy={last[1]} r={2.5} fill="var(--sol)" />}

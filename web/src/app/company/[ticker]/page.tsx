@@ -6,7 +6,7 @@ import { LineChart, RangeProvider, type ChartBand, type ChartMarker, type ChartR
 import { NoData } from "@/components/no-data";
 import { DecompositionChart } from "@/components/decomposition";
 import { OutlookChart } from "@/components/outlook-chart";
-import { Card, Chip, CohortTag, RiskBadge, Stat, type Tone } from "@/components/kit";
+import { Card, Status, CohortTag, RiskBadge, Stat, type Tone } from "@/components/kit";
 import { getCompany, getOutlook, getTickers, type SeriesPoint } from "@/lib/data";
 import { outlookCompanies, outlookFit, solHistory } from "@/lib/outlook-view";
 import { bandLabel, coverRisk, drawdownBand } from "@/lib/evidence";
@@ -81,15 +81,15 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
   /** What the drawdown test says about a measure, as a label. */
   const evidence = (m: string, structural = false) => {
     const r = check(m);
-    if (structural) return <Chip title="The sample has no default, so this cannot be tested against outcomes">structural, not testable yet</Chip>;
-    if (!r || r.rho == null) return <Chip>not tested</Chip>;
+    if (structural) return <Status title="The sample has no default, so this cannot be tested against outcomes">structural, not testable yet</Status>;
+    if (!r || r.rho == null) return <Status>not tested</Status>;
     if (r.passes)
       return (
-        <Chip tone="accent" title={`Spearman with the next 20-session max drawdown ${rhoText(r.rho, r.ci_lo, r.ci_hi)}`}>
+        <Status tone="accent" title={`Spearman with the next 20-session max drawdown ${rhoText(r.rho, r.ci_lo, r.ci_hi)}`}>
           anticipated drawdowns · ρ {rhoText(r.rho)}
-        </Chip>
+        </Status>
       );
-    return <Chip title={`Spearman with the next 20-session max drawdown ${rhoText(r.rho, r.ci_lo, r.ci_hi)}`}>no signal in this sample · ρ {rhoText(r.rho)}</Chip>;
+    return <Status title={`Spearman with the next 20-session max drawdown ${rhoText(r.rho, r.ci_lo, r.ci_hi)}`}>no signal in this sample · ρ {rhoText(r.rho)}</Status>;
   };
   const hasDebt = latest.net_claims != null && latest.net_claims > 0 && latest.cover_px != null;
   const netCash = latest.net_claims != null && latest.net_claims <= 0;
@@ -223,11 +223,14 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
         <Link href="/" className="text-xs text-muted-foreground hover:underline">
           ← Overview
         </Link>
-        <div className="mt-1 flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
-          <h1 className="text-[26px] font-semibold leading-tight tracking-tight">
-            {info.name} <span className="font-mono text-xl text-muted-foreground">{info.ticker}</span>
-          </h1>
-          <div className="text-xs text-muted-foreground">as of the {dateText(latest.session_date)} US close</div>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+          <div className="flex items-center gap-3 text-xl">
+            <h1>{info.name} <span className="font-mono text-xl text-muted-foreground">{info.ticker}</span></h1>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="figure">{usd(latest.close)}</span>
+            <span className="text-sm text-muted-foreground">US close · {dateText(latest.session_date)}</span>
+          </div>
         </div>
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           <CohortTag cohort={info.cohort} />
@@ -248,9 +251,9 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
         </div>
       </section>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
         <Stat
-          label="Moves with SOL (β, 60 sessions)"
+          label="SOL beta · 60 sessions"
           value={
             <>
               {ratio(latest.beta_60)}
@@ -277,8 +280,8 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
         />
         <Stat
           tone={coverTone}
-          label="Debt against its SOL"
-          value={latest.net_claims == null ? "–" : netCash ? "Net cash" : `Cover ${usd(latest.cover_px, 0)}`}
+          label="Debt coverage"
+          value={latest.net_claims == null ? "–" : netCash ? "Net cash" : `Cover ${usd(latest.cover_px)}`}
           hint={
             latest.net_claims == null
               ? "no usable balance sheet"
@@ -290,7 +293,7 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
           }
         />
         <Stat
-          label="If SOL keeps its drift (20 sessions)"
+          label="Benchmark · 20 sessions"
           value={
             benchEnd && oc ? (
               <>
@@ -303,7 +306,7 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
           hint={benchEnd ? `SOL ${usd(benchEnd.sol)} by ${dateText(benchEnd.t)}, the last year's drift; a stated path, not a forecast of SOL` : "no benchmark for this session"}
         />
       </div>
-      <div className="flex flex-wrap gap-x-6 gap-y-1 rounded-lg border bg-card px-4 py-2.5 text-xs text-muted-foreground">
+      <div className="flex flex-wrap gap-x-6 gap-y-1 text-sm text-muted-foreground">
         <span>
           <span className="font-medium text-foreground">{sol(latest.holdings)}</span> held ({usdCompact(latest.nav)}
           {latest.holdings_as_of ? `, ${latest.holdings_source === "xbrl" ? "10-Q/10-K" : "CoinGecko"} ${dateText(latest.holdings_as_of)}` : ""}
@@ -320,12 +323,12 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
 
       {outlook && oc && (
         <Card
-          eyebrow="How it moves with SOL, and where the price could go"
-          title="If SOL keeps going as it has"
+          eyebrow={`20-session scenarios · ${dateText(outlook.origin)} close`}
+          title={`How ${info.ticker} responds to SOL`}
           subtitle={
             <>
-              The benchmark is a stated assumption about SOL (the last year&apos;s drift, from a simple AR(1)); the share price follows it through one line,
-              price × (SOL ratio)<sup>β</sup>. SOL ±20% are drawn beside it for scale.{" "}
+              {outlook.fit && "The benchmark extends SOL’s average drift over the past year. "}
+              Compare the share price if SOL rises or falls 20%.{" "}
               <Link href="/stress" className="underline">
                 Every SOL path
               </Link>
@@ -361,7 +364,7 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
           }
         >
           {!latest.holdings && (
-            <p className="mb-3 rounded-lg bg-muted p-3 text-sm leading-relaxed">
+            <p className="mb-3 border-l-2 border-sol pl-4 text-sm leading-relaxed">
               {info.name} holds no SOL as of this session{lastSale ? ` (last sale ${dateText(lastSale.tx_date)})` : ""}. It stays on the dashboard so
               that the sample is not limited to companies that kept their treasury; the readings below no longer apply.
             </p>
@@ -478,7 +481,7 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
         </Card>
 
         <Card title="Purchases and sales" subtitle="From CoinGecko's transaction history. Each one counts from the session after its announcement.">
-          <div className="-mx-4 max-h-[26rem] overflow-auto sm:mx-0">
+          <div className="max-h-[26rem] overflow-auto">
             <table className="w-full min-w-[36rem] text-sm">
               <thead className="sticky top-0 bg-card">
                 <tr className="border-b border-border text-left text-xs text-muted-foreground">
@@ -536,7 +539,7 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
             title="What the filings say"
             subtitle="Quarter ends from SEC XBRL (CryptoAsset* tags) and 10-Q text. A filing cost is used only when the same filing counts the SOL it covers; each value counts from the session after the filing date."
           >
-            <div className="-mx-4 overflow-x-auto sm:mx-0">
+            <div className="overflow-x-auto">
               <table className="w-full min-w-[40rem] text-sm">
                 <thead>
                   <tr className="border-b border-border text-left text-xs text-muted-foreground">

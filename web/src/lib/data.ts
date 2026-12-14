@@ -116,6 +116,7 @@ export type Overview = {
   stats: AnalysisStats;
   build: Build | null;
   companies: CompanyRow[];
+  closes: [string, number][];
   sparklines: Record<string, [string, number | null][]>;
   holders: HolderRow[];
   holdersFetchedAt: string | null;
@@ -184,7 +185,7 @@ export async function getOverview(): Promise<Overview | null> {
   "use cache";
   cacheLife("dashboard");
   if (!hasDatabase()) return null;
-  const [stats, build, companies, spark, holders, validation] = await Promise.all([
+  const [stats, build, companies, spark, holders, validation, closes] = await Promise.all([
     analysisStats(),
     latestBuild(),
     query<CompanyRow>(
@@ -210,8 +211,15 @@ export async function getOverview(): Promise<Overview | null> {
        ORDER BY total_holdings DESC`,
     ),
     validationRows(),
+    // The market chart is available even before the first forecast is published.
+    query<{ t: string; sol: number }>(
+      `SELECT session_date::text AS t, max(sol_usclose)::float8 AS sol
+       FROM mart.features_daily WHERE sol_usclose IS NOT NULL
+       GROUP BY session_date ORDER BY session_date DESC LIMIT 253`,
+    ),
   ]);
   return {
+    closes: closes.reverse().map(({ t, sol }) => [t, sol]),
     stats,
     build,
     companies,

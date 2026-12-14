@@ -2,99 +2,80 @@
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
 
-/* The site follows the system theme (no toggle), so `dark:` is the media query. */
-@custom-variant dark (@media (prefers-color-scheme: dark));
+/* The first visit uses the dark presentation palette. The header switch persists locally. */
+@custom-variant dark (&:where(:root:not(.light), :root:not(.light) *));
 
-/* shadcn/ui neutral theme (base-nova) plus the dashboard's own tokens:
-   - series: violet = SOL and its paths, teal = holdings and network data, orange = cost basis /
-     mNAV. Validated with the dataviz palette checks (CVD separation, contrast 3:1 on the card
-     surface) in both themes.
-   - status: red, amber and green are reserved for state and always ship with a word or a shape.
-   - chart chrome: gridlines one step off the card, axis lines, de-emphasized marks. */
 :root {
-  color-scheme: light;
-  --radius: 0.625rem;
-  --background: oklch(0.985 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  color-scheme: dark;
+  --radius: 0rem;
+  --background: #101216;
+  --foreground: #f4f5f7;
+  --card: var(--background);
+  --popover: #202328;
+  --muted: #202329;
+  --muted-foreground: #abb0ba;
+  --border: #353940;
+  --input: #52565e;
+  --primary: #c2b1ff;
+  --primary-foreground: #18102d;
+  --card-foreground: var(--foreground);
+  --popover-foreground: var(--foreground);
+  --secondary: var(--muted);
+  --secondary-foreground: var(--foreground);
+  --accent: var(--muted);
+  --accent-foreground: var(--foreground);
+  --destructive: var(--high);
+  --ring: var(--sol);
 
-  --sol: #6d4aff;
+  /* Violet for SOL, teal for holdings, gold for cost and mNAV. */
+  --sol: #b59aff;
   --chart-1: var(--sol);
-  --chart-2: #0f9d8a;
-  --chart-3: #c96f1a;
-  --chart-4: oklch(0.556 0 0);
-  --chart-5: oklch(0.371 0 0);
-  --grid: oklch(0.94 0 0);
-  --axis: oklch(0.8 0 0);
-  --mark-muted: oklch(0.62 0 0);
+  --chart-2: #26c5ae;
+  --chart-3: #ffb784;
+  --chart-4: var(--muted-foreground);
+  --chart-5: var(--foreground);
+  --grid: #2a2e35;
+  --axis: #666d78;
+  --mark-muted: #9299a3;
 
-  --low: #0f7a47; /* 4.5:1 as text on the card and on their tint */
-  --medium: #8f5b0c;
-  --high: #c53030;
-  --low-bg: #e7f6ee;
-  --medium-bg: #fbf2df;
-  --high-bg: #fde8e8;
+  --low: #3ed5b1;
+  --medium: #f5c572;
+  --high: #ff8389;
+  --low-bg: #0e302a;
+  --medium-bg: #352919;
+  --high-bg: #391f2a;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --background: oklch(0.145 0 0);
-    --foreground: oklch(0.985 0 0);
-    --card: oklch(0.205 0 0);
-    --card-foreground: oklch(0.985 0 0);
-    --popover: oklch(0.205 0 0);
-    --popover-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
-    --secondary: oklch(0.269 0 0);
-    --secondary-foreground: oklch(0.985 0 0);
-    --muted: oklch(0.269 0 0);
-    --muted-foreground: oklch(0.708 0 0);
-    --accent: oklch(0.269 0 0);
-    --accent-foreground: oklch(0.985 0 0);
-    --destructive: oklch(0.704 0.191 22.216);
-    --border: oklch(1 0 0 / 10%);
-    --input: oklch(1 0 0 / 15%);
-    --ring: oklch(0.556 0 0);
+:root.light {
+  color-scheme: light;
+  --background: #ffffff;
+  --foreground: #16181c;
+  --popover: #ffffff;
+  --muted: #f0f2f4;
+  --muted-foreground: #565c65;
+  --border: #ced2d8;
+  --input: #9299a3;
+  --primary: #5428bd;
+  --primary-foreground: #ffffff;
+  --sol: #6438ca;
+  --chart-2: #078879;
+  --chart-3: #bb6111;
+  --grid: #e9eaf2;
+  --axis: #a1a5b9;
+  --mark-muted: #81869b;
 
-    --sol: #8f78ff;
-    --chart-2: #1aa893;
-    --chart-3: #dd8433;
-    --chart-4: oklch(0.708 0 0);
-    --chart-5: oklch(0.556 0 0);
-    --grid: oklch(0.3 0 0);
-    --axis: oklch(0.45 0 0);
-    --mark-muted: oklch(0.6 0 0);
-
-    --low: #4cc98a;
-    --medium: #e6b34d;
-    --high: #f07272;
-    --low-bg: #12281d;
-    --medium-bg: #2b2414;
-    --high-bg: #321617;
-  }
+  --low: #087653;
+  --medium: #885309;
+  --high: #be293f;
+  --low-bg: #e1f7ee;
+  --medium-bg: #fff2da;
+  --high-bg: #ffebef;
 }
 
 @theme inline {
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-  --font-heading: var(--font-geist-sans);
+  --font-sans: "IBM Plex Sans Variable", "Helvetica Neue", sans-serif;
+  --font-mono: "IBM Plex Mono", monospace;
+  --font-heading: var(--font-sans);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -141,8 +122,26 @@
   * {
     @apply border-border outline-ring/50;
   }
+  html {
+    scroll-padding-top: 5rem;
+  }
   body {
     @apply bg-background text-foreground font-sans;
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 3px;
+  }
+  a.underline {
+    text-underline-offset: 3px;
+  }
+  a.underline:hover {
+    color: var(--sol);
   }
 }
 
@@ -150,4 +149,126 @@
 table,
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+@layer components {
+  .nav-link {
+    @apply relative flex h-full items-center gap-1.5 whitespace-nowrap text-sm text-muted-foreground transition-colors hover:text-foreground;
+  }
+
+  .nav-link[aria-current],
+  .nav-link[data-popup-open] {
+    color: var(--foreground);
+  }
+
+  .nav-link[aria-current]::after {
+    content: "";
+    @apply absolute inset-x-0 -bottom-px h-0.5 bg-sol;
+  }
+
+  .icon-button {
+    @apply inline-flex size-9 shrink-0 items-center justify-center text-muted-foreground transition-colors hover:bg-muted hover:text-foreground;
+  }
+
+  .action-button {
+    @apply inline-flex h-10 items-center justify-between gap-6 bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-45 max-sm:gap-2 max-sm:px-3;
+  }
+
+  /* Range, unit and period controls share one selected state. */
+  .switcher {
+    @apply inline-flex shrink-0 items-stretch text-sm tabular-nums;
+  }
+  .switcher > button {
+    @apply min-h-8 border-b-2 border-border px-3 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground aria-pressed:border-sol aria-pressed:text-foreground disabled:opacity-40 max-sm:px-2;
+  }
+
+  .exposure {
+    @apply text-sm;
+  }
+  .exposure thead th {
+    @apply whitespace-nowrap;
+  }
+  .exposure thead span {
+    @apply ml-1 font-normal text-muted-foreground max-xl:hidden;
+  }
+  .exposure :is(td, th) {
+    @apply align-middle lg:px-2 xl:px-4;
+  }
+  .exposure tbody :is(td, th) {
+    @apply lg:py-3;
+  }
+  .exposure td {
+    @apply font-mono;
+  }
+  .exposure .detail {
+    @apply mt-0.5 font-sans;
+  }
+  .exposure .mobile-label {
+    @apply mb-1 font-sans text-xs text-muted-foreground lg:hidden;
+  }
+  .exposure th a,
+  .exposure td {
+    min-width: 0;
+  }
+  @media (width < 64rem) {
+    .exposure,
+    .exposure tbody {
+      display: block;
+    }
+    .exposure tbody tr {
+      @apply relative grid grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)] items-center gap-3 py-4 sm:grid-cols-4;
+    }
+    .exposure tbody th {
+      @apply col-span-2 min-w-0 pr-16 sm:col-span-3 sm:pr-0;
+    }
+    .exposure td:first-of-type {
+      @apply text-right text-base max-sm:absolute max-sm:top-4 max-sm:right-0;
+    }
+    .exposure td:nth-child(5) {
+      @apply max-sm:order-last;
+    }
+  }
+
+  @media (width < 24rem) {
+    header .shell {
+      column-gap: 0.4rem;
+    }
+  }
+}
+
+html:has(.presentation[open]) {
+  overflow: hidden;
+}
+.presentation {
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  padding: 0;
+  border: none;
+}
+.presentation::backdrop {
+  background: var(--background);
+}
+
+@media (max-height: 700px) {
+  .presentation :is(header, footer) {
+    padding-block: 0.4rem;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .presentation section {
+    animation: slide-in 200ms ease-out;
+  }
+  @keyframes slide-in {
+    from {
+      opacity: 0.35;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
 }

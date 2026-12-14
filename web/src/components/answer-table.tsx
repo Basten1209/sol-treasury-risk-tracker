@@ -1,11 +1,6 @@
 import Link from "next/link";
-import { Chip, Sparkline, type Tone } from "@/components/kit";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Status, Sparkline, type Tone } from "@/components/kit";
 import { money, pct, ratio } from "@/lib/format";
-
-// The five-second layer: one row per company, one column per question a reader brings
-// (how levered, what mNAV is doing, how close to trouble, where the price goes). Every figure
-// below the table explains one of its cells.
 
 export type AnswerRow = {
   ticker: string;
@@ -22,83 +17,91 @@ export type AnswerRow = {
   up20: number | null;
 };
 
+function Move({ value }: { value: number | null }) {
+  return <span className={value == null || value === 0 ? "" : value > 0 ? "text-low" : "text-high"}>{pct(value)}</span>;
+}
+
 export function AnswerTable({ rows, horizonDate }: { rows: AnswerRow[]; horizonDate: string }) {
+  const hasBench = rows.some((r) => r.bench);
   return (
-    <Table className="min-w-[760px]">
-      <TableHeader>
-        <TableRow className="hover:bg-transparent">
-          <TableHead className="w-40 align-bottom">Company</TableHead>
-          <TableHead className="align-bottom whitespace-normal">
-            Moves with SOL
-            <div className="text-[11px] font-normal text-muted-foreground">β, 60 sessions</div>
-          </TableHead>
-          <TableHead className="align-bottom whitespace-normal">
-            mNAV on market cap
-            <div className="text-[11px] font-normal text-muted-foreground">now · last 3 months</div>
-          </TableHead>
-          <TableHead className="align-bottom whitespace-normal">
-            Debt against its SOL
-            <div className="text-[11px] font-normal text-muted-foreground">cover price: SOL held = net debt</div>
-          </TableHead>
-          <TableHead className="align-bottom text-right whitespace-normal">
-            If SOL keeps its drift
-            <div className="text-[11px] font-normal text-muted-foreground">share price, {horizonDate}</div>
-          </TableHead>
-          <TableHead className="align-bottom text-right whitespace-normal">
-            SOL −20% · +20%
-            <div className="text-[11px] font-normal text-muted-foreground">share price, 20 sessions</div>
-          </TableHead>
-        </TableRow>
-      </TableHeader>
-      <TableBody>
-        {rows.map((r) => (
-          <TableRow key={r.ticker}>
-            <TableCell className="py-3">
-              <Link href={`/company/${r.ticker}`} className="group block">
-                <span className="font-mono text-[13px] font-semibold group-hover:underline">{r.ticker}</span>
-                <span className="ml-2 text-xs text-muted-foreground tabular-nums">{money(r.close)}</span>
-                <div className="max-w-36 truncate text-xs text-muted-foreground">{r.name}</div>
-              </Link>
-            </TableCell>
-            <TableCell>
-              <div className="text-lg font-semibold tabular-nums">{ratio(r.beta)}</div>
-              <div className="text-xs text-muted-foreground">balance sheet implies {ratio(r.implied, 1)}</div>
-            </TableCell>
-            <TableCell>
-              <div className="flex items-center gap-2">
-                <span className="text-lg font-semibold tabular-nums">{ratio(r.mnav)}</span>
-                <Sparkline points={r.spark} width={72} height={24} reference={1} label="mNAV, last 3 months" />
-              </div>
-              <div className="text-xs text-muted-foreground tabular-nums">
-                {r.mnav != null && r.mnavThen != null ? `${r.mnav < r.mnavThen ? "↓" : "↑"} from ${ratio(r.mnavThen)}` : "–"}
-              </div>
-            </TableCell>
-            <TableCell className="whitespace-normal">
-              <Chip tone={r.status.tone}>{r.status.label}</Chip>
-              <div className="mt-1 max-w-64 text-xs leading-snug text-muted-foreground">{r.status.detail}</div>
-            </TableCell>
-            <TableCell className="text-right">
-              {r.bench ? (
-                <>
-                  <div className="text-lg font-semibold tabular-nums">{money(r.bench.px)}</div>
-                  <div className="text-xs text-muted-foreground tabular-nums">
-                    {pct(r.bench.move)}
-                    {r.bench.belowCover && <span className="text-high"> · ▲ SOL below cover</span>}
+    <table className="exposure w-full text-left text-sm">
+      <caption className="sr-only">Company exposure at the US close, ordered by distance to the cover price</caption>
+      <thead className="bg-muted max-lg:sr-only">
+        <tr>
+          <th>Company</th>
+          <th>Share price</th>
+          <th>
+            SOL β <span>60D</span>
+          </th>
+          <th>
+            mNAV <span>3M trend</span>
+          </th>
+          <th>Debt coverage</th>
+          {hasBench && (
+            <th>
+              Benchmark <span>{horizonDate}</span>
+            </th>
+          )}
+          <th className="text-right">SOL −20% / +20%</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r) => {
+          return (
+            <tr key={r.ticker} className="group border-t transition-colors hover:bg-muted/50">
+              <th scope="row" className="font-normal">
+                <Link href={`/company/${r.ticker}`} className="block hover:text-sol focus-visible:text-sol">
+                  <span className="font-mono font-medium group-hover:underline">{r.ticker}</span>
+                  <span className="detail block max-w-56 truncate lg:max-w-36 xl:max-w-56" title={r.name}>
+                    {r.name}
+                  </span>
+                </Link>
+              </th>
+              <td className="max-lg:text-right">{money(r.close)}</td>
+              <td>
+                <div className="mobile-label">SOL β · 60D</div>
+                {ratio(r.beta)}
+                <div className="detail whitespace-nowrap">Implied {ratio(r.implied, 1)}</div>
+              </td>
+              <td>
+                <div className="mobile-label">mNAV · 3M</div>
+                <div className="flex items-center gap-2 xl:gap-3">
+                  <div>
+                    {ratio(r.mnav)}
+                    {r.mnav != null && r.mnavThen != null && (
+                      <div className="detail flex items-center gap-0.5 whitespace-nowrap">From {ratio(r.mnavThen)}</div>
+                    )}
                   </div>
-                </>
-              ) : (
-                <span className="text-muted-foreground">–</span>
+                  <Sparkline points={r.spark} width={78} height={28} label={`${r.ticker} mNAV over three months`} />
+                </div>
+              </td>
+              <td className="max-lg:col-span-2">
+                <Status tone={r.status.tone}>{r.status.label}</Status>
+                <div className="detail max-w-72">{r.status.detail}</div>
+              </td>
+              {hasBench && (
+                <td>
+                  <div className="mobile-label">Benchmark · {horizonDate}</div>
+                  {money(r.bench?.px)}
+                  {r.bench && (
+                    <div className="detail">
+                      {pct(r.bench.move)}
+                      {r.bench.belowCover && <span className="text-high"> · Below cover</span>}
+                    </div>
+                  )}
+                </td>
               )}
-            </TableCell>
-            <TableCell className="text-right tabular-nums">
-              <div className="text-sm font-medium">
-                {pct(r.dn20)} <span className="text-muted-foreground">·</span> {pct(r.up20)}
-              </div>
-              <div className="text-xs text-muted-foreground">{r.dn20 != null && r.up20 != null ? `${((r.up20 - r.dn20) / 0.4).toFixed(2)}× the SOL move` : ""}</div>
-            </TableCell>
-          </TableRow>
-        ))}
-      </TableBody>
-    </Table>
+              <td className="lg:text-right">
+                <div className="mobile-label">SOL −20% / +20%</div>
+                <div className="whitespace-nowrap">
+                  <Move value={r.dn20} /> <span className="font-normal text-axis">/</span> <Move value={r.up20} />
+                </div>
+                <div className="detail whitespace-nowrap">{r.dn20 != null && r.up20 != null && `${((r.up20 - r.dn20) / 0.4).toFixed(2)}× SOL`}</div>
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }

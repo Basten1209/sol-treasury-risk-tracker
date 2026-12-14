@@ -34,7 +34,7 @@ It also shows where each company's share price goes if SOL keeps its last year's
 | Batch pipeline | Python (`datrisk` CLI) on a GitHub Actions schedule ([`pipeline.yml`](.github/workflows/pipeline.yml)): ingest → ETL → SQL metrics, validation and a quality gate → SOL benchmark (AR(1)) and LightGBM → β line per SOL path → publish |
 | Intraday prices | Scheduled jobs store 5-minute SOL prices (last 24 hours, twice a day) and 1-minute OHLCV for the SOL/USDC and DFDVx/SOL pools (hourly). An optional local collector samples the SOL spot price every minute |
 | Storage | One PostgreSQL database: raw API payloads as JSONB (`raw`), run logs (`ops`), normalized data (`core`), metrics (`mart`), forecasts and scores (`ml`) |
-| Dashboard | Next.js 16 ([`web/`](web/)). Server components read PostgreSQL with a read-only role and cache for 5 minutes; components are shadcn/ui (neutral theme, base-nova) and charts are SVG drawn from the data in the theme's tokens; live prices come through a server-side CoinGecko proxy |
+| Dashboard | Next.js 16 ([`web/`](web/)) reads PostgreSQL through a read-only role with a five-minute cache. A server-side CoinGecko proxy supplies live quotes. The UI uses IBM Carbon, IBM Plex, Base UI, shadcn/ui, Tailwind CSS and D3. [Design licenses and notices](web/public/design-licenses.txt) |
 
 Point-in-time correctness: every input carries the time the market could know it (the session after an announcement or filing; a quarter-end balance at the filing that reports it; a balance sheet as first filed), and metrics for a session use only inputs available by that session's close.
 

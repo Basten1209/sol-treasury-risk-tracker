@@ -1,11 +1,16 @@
+import ArrowDownRight from "@carbon/icons-react/es/ArrowDownRight";
+import ArrowUpRight from "@carbon/icons-react/es/ArrowUpRight";
+import WarningAlt from "@carbon/icons-react/es/WarningAlt";
 import Link from "next/link";
 import { AnswerTable, type AnswerRow } from "@/components/answer-table";
 import { DecompositionChart } from "@/components/decomposition";
-import { Card, type Tone } from "@/components/kit";
-import { LivePrice } from "@/components/live-price";
+import { Card } from "@/components/kit";
 import { NoData } from "@/components/no-data";
 import { OutlookChart } from "@/components/outlook-chart";
+import { Presenter } from "@/components/presenter";
 import { RiskMap } from "@/components/risk-map";
+import { SolCoverage, type CoverLine } from "@/components/sol-coverage";
+import { StressPreview } from "@/components/stress-preview";
 import { getOutlook, getOverview, type CompanyRow } from "@/lib/data";
 import { coverRisk, leadValuation } from "@/lib/evidence";
 import { chance, dateText, num, pct, rhoText, sol, usd, usdCompact } from "@/lib/format";
@@ -14,7 +19,7 @@ import { ago, drawdownBands, outlookCompanies, outlookFit, riskMapCompanies, sol
 
 const HOLDERS_SHOWN = 10;
 
-/** Closest to (or furthest below) the cover price first; net cash next; companies without a balance sheet last. */
+/** Closest to (or furthest below) the cover price first, followed by net cash and missing data. */
 function bySolvency(a: CompanyRow, b: CompanyRow) {
   const rank = (c: CompanyRow) => (c.net_claims == null ? 3 : c.net_claims <= 0 ? 2 : c.cover_margin == null ? 3 : 1);
   if (rank(a) !== rank(b)) return rank(a) - rank(b);
@@ -22,44 +27,45 @@ function bySolvency(a: CompanyRow, b: CompanyRow) {
   return (b.nav ?? 0) - (a.nav ?? 0);
 }
 
+function coverage(c: CompanyRow, reach?: number | null): AnswerRow["status"] {
+  if (c.net_claims != null && c.net_claims <= 0) {
+    return { tone: "good", label: "Net cash", detail: "Cash covers debt and preferred stock" };
+  }
+  if (c.net_claims == null || c.cover_px == null || c.cover_margin == null) {
+    return { tone: "neutral", label: "Unavailable", detail: "No usable cover price" };
+  }
+  const below = c.cover_margin < 0;
+  const move = pct(-c.cover_margin);
+  return {
+    tone: below ? "critical" : c.cover_margin < 0.3 ? "warning" : "neutral",
+    label: below ? "Below cover" : c.cover_margin === 0 ? "At cover" : `${pct(c.cover_margin, 0, false)} buffer`,
+    detail: `${usd(c.cover_px)}${below ? ` (${move})` : ""}${reach != null ? ` · ${chance(reach)} in 12 weeks` : ""}`,
+  };
+}
+
 export default async function Home() {
   const [data, outlook] = await Promise.all([getOverview(), getOutlook()]);
-  if (!data) return <NoData />;
+  if (!data || !data.companies.length) return <NoData />;
   const { build, holders, holdersFetchedAt, validation, stats } = data;
   const core = data.companies.filter((c) => c.cohort === "core").sort(bySolvency);
   const tickers = core.map((c) => c.ticker);
   const modeled = new Map(data.companies.map((c) => [c.cg_symbol, c.ticker]));
-  const session = core[0]?.session_date ?? "";
-  const solClose = core[0]?.sol ?? null;
+  const session = data.companies[0].session_date;
+  const solClose = data.companies[0].sol;
   const warnings = build?.checks.filter((c) => !c.ok && c.severity === "warn") ?? [];
   const lead = leadValuation(validation);
   const cover = stats.cover_risk;
-  const r2 = core.map((c) => c.corr_60).filter((v): v is number => v != null).map((v) => v ** 2);
+  const r2 = core.flatMap((c) => (c.corr_60 == null ? [] : [c.corr_60 ** 2]));
   const holding = holders.filter((h) => h.total_holdings > 0);
   const totalHeld = holding.reduce((s, h) => s + h.total_holdings, 0);
   const totalValue = holding.reduce((s, h) => s + (h.total_current_value_usd ?? 0), 0);
 
+  // A newer set of closes can be published before its scenario run. Never combine dates.
+  const current = outlook?.origin === session ? outlook : null;
   const rows: AnswerRow[] = core.map((c) => {
-    const o = outlook?.companies[c.ticker];
-    const hist = outlook?.history[c.ticker] ?? [];
-    const reach = coverRisk(cover, c.ticker)?.cover["84"].p ?? null;
-    const hasDebt = c.net_claims != null && c.net_claims > 0 && c.cover_px != null && c.cover_margin != null;
-    const status: AnswerRow["status"] =
-      c.net_claims == null
-        ? { tone: "neutral", label: "No balance sheet", detail: "no usable balance sheet in US dollars" }
-        : !hasDebt
-          ? { tone: "good", label: "Net cash", detail: "cash exceeds debt and preferred: no cover price" }
-          : (c.cover_margin as number) < 0
-            ? {
-                tone: "critical" as Tone,
-                label: "Below its cover price",
-                detail: `SOL ${usd(c.sol, 0)} is under ${usd(c.cover_px, 0)}: it must rise ${pct((c.cover_px as number) / (c.sol as number) - 1)}${reach != null ? `, as it did within 12 weeks in ${chance(reach)} of windows` : ""}`,
-              }
-            : {
-                tone: ((c.cover_margin as number) < 0.3 ? "warning" : "neutral") as Tone,
-                label: `Cover at SOL ${pct(-(c.cover_margin as number))}`,
-                detail: `${usd(c.cover_px, 0)}${reach != null ? ` · SOL fell that far within 12 weeks in ${chance(reach)} of windows` : ""}`,
-              };
+    const o = current?.companies[c.ticker];
+    const hist = current?.history[c.ticker]?.map((p) => [p.t, p.mnav_mcap] as [string, number | null]) ?? data.sparklines[c.ticker] ?? [];
+    const status = coverage(c, coverRisk(cover, c.ticker)?.cover["84"].p);
     const benchEnd = o?.paths.benchmark?.at(-1);
     const dn = o ? readGrid(o.grid, -0.2) : null;
     const up = o ? readGrid(o.grid, 0.2) : null;
@@ -70,75 +76,116 @@ export default async function Home() {
       beta: c.beta_60,
       implied: c.equity_elasticity,
       mnav: c.mnav_mcap,
-      mnavThen: ago(hist, 63)?.mnav_mcap ?? null,
-      spark: hist.slice(-64).map((p) => [p.t, p.mnav_mcap] as [string, number | null]),
+      mnavThen: ago(hist, 63)?.[1] ?? null,
+      spark: hist.slice(-64),
       status,
       bench: o && benchEnd ? { px: benchEnd.px, move: benchEnd.px / o.close - 1, belowCover: o.coverPx != null && benchEnd.sol < o.coverPx } : null,
       dn20: o && dn != null ? dn / o.close - 1 : null,
       up20: o && up != null ? up / o.close - 1 : null,
     };
   });
-  const horizonDate = outlook ? dateText(Object.values(outlook.companies)[0]?.paths.benchmark?.at(-1)?.t, false) : "";
+  const horizonDate = current ? dateText(Object.values(current.companies)[0]?.paths.benchmark?.at(-1)?.t, false) : "";
   const below = rows.filter((r) => r.status.tone === "critical").map((r) => r.ticker);
-  const near = rows.filter((r) => r.status.tone === "warning").map((r) => r.ticker);
+  const nearest = core.find((c) => c.cover_margin != null && c.cover_margin >= 0 && c.cover_margin < 0.3 && (c.net_claims ?? 0) > 0);
+  const covers: CoverLine[] = core
+    .flatMap((c) => {
+      if (c.cover_px == null || c.cover_px <= 0 || c.cover_margin == null) return [];
+      const color = c.cover_margin < 0 ? "var(--high)" : c.cover_margin < 0.3 ? "var(--medium)" : "var(--chart-2)";
+      return [{ ticker: c.ticker, price: c.cover_px, color }];
+    })
+    .sort((a, b) => Math.abs(a.price - (solClose ?? 0)) - Math.abs(b.price - (solClose ?? 0)));
+  const scenarios = tickers.flatMap((t) => {
+    const o = current?.companies[t];
+    if (!o || o.grid.length < 2 || o.grid[0].move > -0.4 || o.grid[o.grid.length - 1].move < 0.4) return [];
+    return [{ ticker: t, close: o.close, grid: o.grid, coverPx: o.coverPx }];
+  });
+  const stress = scenarios.length && solClose ? { sol: solClose, companies: scenarios } : null;
+  const summary = (
+    <>
+      {below.length > 0 && (
+        <>
+          <strong className="font-semibold text-foreground">{below.join(", ")}</strong>{" "}
+          {below.length === 1 ? "has more net debt than its SOL is worth" : "are below their cover prices"}.{" "}
+        </>
+      )}
+      {nearest && (
+        <>
+          <strong className="font-semibold text-foreground">{nearest.ticker}</strong> would reach its cover price if SOL fell{" "}
+          {pct(nearest.cover_margin, 0, false)}.
+        </>
+      )}
+      {!below.length && !nearest && "Track how SOL moves affect public companies’ debt coverage and share prices."}
+    </>
+  );
+  const sensitivity =
+    r2.length > 1
+      ? `SOL explained ${Math.round(Math.min(...r2) * 100)}–${Math.round(Math.max(...r2) * 100)}% of the variation in daily stock returns over 60 sessions.`
+      : null;
 
   return (
-    <div className="space-y-6">
-      <section className="flex flex-wrap items-end justify-between gap-x-8 gap-y-4">
-        <div className="max-w-3xl space-y-3">
-          <h1 className="text-3xl font-semibold tracking-tight">SOL treasury companies</h1>
-          <p className="text-[15px] leading-relaxed text-muted-foreground">
-            How far each company amplifies SOL, what the market pays for its SOL, and how close its debt is to the SOL it holds, as of the{" "}
-            {dateText(session)} US close
-            {solClose != null && <> (SOL {usd(solClose)})</>}.
-            {below.length > 0 && (
-              <>
-                {" "}
-                <span className="text-foreground">{below.join(", ")}</span> {below.length === 1 ? "is" : "are"} below {below.length === 1 ? "its" : "their"} cover price
-                {near.length > 0 && (
-                  <>
-                    ; <span className="text-foreground">{near.join(", ")}</span> {near.length === 1 ? "is" : "are"} within 30% of {near.length === 1 ? "its own" : "their own"}
-                  </>
-                )}
-                .
-              </>
-            )}
-          </p>
-          <Identity />
+    <div className="space-y-5 sm:space-y-6">
+      <section className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <h1 className="max-sm:text-2xl">SOL treasury risk</h1>
+        <div className="flex items-center gap-6">
+          <span className="hidden text-sm text-muted-foreground sm:block">US close · {dateText(session)}</span>
+          <Presenter
+            session={session}
+            history={data.closes}
+            covers={covers}
+            rows={rows.map(({ ticker, beta, mnav, status }) => ({ ticker, beta, mnav, status }))}
+            stress={stress}
+            sensitivity={sensitivity}
+          />
         </div>
-        <LivePrice />
+        <p className="w-full text-sm text-muted-foreground sm:text-base">
+          <span className="mb-1 block sm:hidden">US close · {dateText(session)}</span>
+          {summary}
+        </p>
       </section>
-
-      <Card
-        eyebrow="At a glance"
-        title="Four questions, one row per company"
-        subtitle={
-          <>
-            Ordered by distance to the cover price. Every figure below explains one of these cells.{" "}
-            {r2.length > 1 && `Over the last 60 sessions SOL explained ${Math.round(Math.min(...r2) * 100)}–${Math.round(Math.max(...r2) * 100)}% of these stocks' daily moves.`}
-          </>
-        }
-        action={
-          <Link href="/methodology#data-quality" className="hover:underline">
-            {warnings.length} data warning{warnings.length === 1 ? "" : "s"}
-          </Link>
-        }
-      >
-        <div className="-mx-1 overflow-x-auto px-1">
-          <AnswerTable rows={rows} horizonDate={horizonDate} />
+      <div className="dashboard-split">
+        <section className="flex min-w-0 flex-col">
+          <SolCoverage history={data.closes} covers={covers} />
+        </section>
+        {stress && (
+          <section className="min-w-0">
+            <StressPreview data={stress} />
+          </section>
+        )}
+      </div>
+      <section>
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="section-heading">Company exposure</h2>
+          <div className="flex flex-wrap items-center gap-5 text-sm">
+            <Link href="/methodology#data-quality" className="flex items-center gap-1.5 text-muted-foreground hover:text-foreground">
+              {warnings.length > 0 && <WarningAlt className="text-medium" aria-hidden />}
+              {warnings.length} data warning{warnings.length === 1 ? "" : "s"}
+            </Link>
+            {outlook && (
+              <a href="#risk-map" className="flex items-center gap-1 text-sol hover:underline">
+                Risk map <ArrowDownRight className="size-4" />
+              </a>
+            )}
+          </div>
         </div>
-      </Card>
+        <AnswerTable rows={rows} horizonDate={horizonDate} />
+        <div className="flex flex-wrap gap-x-5 gap-y-1 border-t pt-3 text-sm text-muted-foreground">
+          <span>Cover price is where SOL holdings equal net debt. The 12-week figure shows how often SOL moved that far historically.</span>
+          <Link href="/methodology#metrics" className="ml-auto inline-flex items-center gap-1 font-medium text-sol hover:underline">
+            Metric definitions <ArrowUpRight className="size-3.5" />
+          </Link>
+        </div>
+      </section>
 
       {outlook && (
         <Card
-          eyebrow="How it moves with SOL, and where the price could go"
-          title="If SOL keeps going as it has"
+          eyebrow={`20-session scenarios · ${dateText(outlook.origin)} close`}
+          title="How stocks respond to SOL"
           subtitle={
             <>
-              Nobody can forecast SOL, so the benchmark is a stated assumption: the last year&apos;s drift, from a simple AR(1). Each share price follows
-              its SOL path through one line, price × (SOL ratio)<sup>β</sup>; SOL ±20% are drawn beside it for scale.{" "}
+              {outlook.fit && "The benchmark extends SOL’s average drift over the past year. "}
+              Compare the paths if SOL rises or falls 20%. {sensitivity}{" "}
               <Link href="/stress" className="underline">
-                Every SOL path
+                All scenarios
               </Link>
             </>
           }
@@ -149,7 +196,7 @@ export default async function Home() {
             sol0={outlook.sol0}
             solHistory={solHistory(outlook)}
             companies={outlookCompanies(outlook, tickers)}
-            initial={tickers.find((t) => rows.find((r) => r.ticker === t)?.status.tone === "warning") ?? tickers[0]}
+            initial={nearest?.ticker ?? tickers[0]}
             fit={outlookFit(outlook)}
             backtest={outlook.backtest}
           />
@@ -157,18 +204,18 @@ export default async function Home() {
       )}
 
       {outlook && (
-        <div className="grid gap-6 xl:grid-cols-5">
+        <div className="grid gap-8 xl:grid-cols-5">
           <Card
+            id="risk-map"
             className="xl:col-span-3"
-            eyebrow="Risky or safe?"
-            title="Where each company stands, and where it came from"
+            title="Risk map"
             subtitle={
               <>
-                Right: how far SOL can fall before its SOL only equals the net debt. Up: mNAV on market cap
-                {lead?.r20 ? `, which anticipated deeper drawdowns in testing (ρ ${rhoText(lead.r20.rho)}, ${lead.agree20[0]} of ${lead.agree20[1]} companies)` : ""}. Grey tails:
-                the last three months, weekly. No composite score passed the same test, so none is drawn.{" "}
+                Companies to the right have more room before SOL reaches their cover price. Higher points have higher market-cap mNAV. Trails show weekly
+                moves over three months.{" "}
+                {lead?.measure === "mNAV (market cap)" && lead.r20 && `Higher mNAV preceded deeper drawdowns (ρ ${rhoText(lead.r20.rho)}). `}
                 <Link href="/methodology#validation" className="underline">
-                  How it was tested
+                  Validation
                 </Link>
               </>
             }
@@ -177,9 +224,8 @@ export default async function Home() {
           </Card>
           <Card
             className="xl:col-span-2"
-            eyebrow="What is mNAV doing?"
             title="What moved each share price"
-            subtitle="Share price = SOL price × SOL per share × mNAV, so its change splits exactly into the three. When mNAV falls with SOL, the stock falls more than SOL: that is the leverage."
+            subtitle="Share price equals the SOL price multiplied by SOL per share and market-cap mNAV. A fall in both SOL and mNAV compounds the decline."
           >
             <DecompositionChart companies={tickers.map((t) => ({ ticker: t, points: outlook.history[t] ?? [] }))} periods />
           </Card>
@@ -205,8 +251,11 @@ export default async function Home() {
                     <span className="text-muted-foreground">{h.name}</span>
                   )}
                 </span>
-                <span className="h-1.5 rounded-full bg-muted">
-                  <span className={`block h-1.5 rounded-full ${ticker ? "bg-sol" : "bg-mark-muted"}`} style={{ width: `${Math.max(1, (h.total_holdings / holding[0].total_holdings) * 100)}%` }} />
+                <span className="h-1.5 bg-muted">
+                  <span
+                    className={`block h-1.5 ${ticker ? "bg-sol" : "bg-mark-muted"}`}
+                    style={{ width: `${Math.max(1, (h.total_holdings / holding[0].total_holdings) * 100)}%` }}
+                  />
                 </span>
                 <span className="text-right tabular-nums">{num(h.total_holdings)}</span>
                 <span className="text-right tabular-nums text-muted-foreground">{pct(share, 1, false)}</span>
@@ -215,25 +264,6 @@ export default async function Home() {
           })}
         </ol>
       </Card>
-    </div>
-  );
-}
-
-/** The identity every figure on the page hangs from. */
-function Identity() {
-  const term = (label: string, hint: string, swatch?: string) => (
-    <span className="inline-flex items-center gap-1.5 rounded-md border bg-card px-2 py-1">
-      {swatch && <span aria-hidden className="inline-block h-2 w-2 rounded-full" style={{ background: swatch }} />}
-      <span className="font-medium text-foreground">{label}</span>
-      <span className="text-muted-foreground">{hint}</span>
-    </span>
-  );
-  return (
-    <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-      <span className="font-medium text-foreground">Share price</span> =
-      {term("SOL price", "nobody forecasts it", "var(--sol)")} ×{term("SOL per share", "dilution or buying", "var(--chart-2)")} ×
-      {term("mNAV", "the market's premium", "var(--chart-3)")}
-      <span className="ml-1">with net debt setting the cover price.</span>
     </div>
   );
 }

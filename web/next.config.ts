@@ -21,6 +21,7 @@ function loadRootEnv(file = path.resolve(process.cwd(), "..", ".env")) {
 loadRootEnv();
 
 const nextConfig: NextConfig = {
+  devIndicators: false, // Keep the Next.js badge off the charts in local demos.
   cacheComponents: true,
   partialPrefetching: true,
   cacheLife: {

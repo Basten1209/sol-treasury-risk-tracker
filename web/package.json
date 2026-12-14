@@ -10,9 +10,13 @@
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
+    "@carbon/icons-react": "^11.93.0",
+    "@fontsource-variable/ibm-plex-sans": "^5.3.1",
+    "@fontsource/ibm-plex-mono": "^5.3.2",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
-    "lucide-react": "^1.89.0",
+    "d3-scale": "^4.0.3",
+    "d3-shape": "^3.2.1",
     "next": "16.4.6",
     "pg": "8.23.1",
     "react": "19.3.0",
@@ -22,13 +26,18 @@
     "tw-animate-css": "^1.4.0"
   },
   "devDependencies": {
+    "@carbon/layout": "^11.64.0",
+    "@carbon/type": "^11.72.0",
     "@tailwindcss/turbopack": "4.3.3",
+    "@types/d3-scale": "^4.0.9",
+    "@types/d3-shape": "^3.2.0",
     "@types/node": "^20",
     "@types/pg": "8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
+    "sass": "^1.109.0",
     "tailwindcss": "4.3.3",
     "typescript": "^5"
   }

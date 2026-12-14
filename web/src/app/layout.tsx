@@ -1,12 +1,15 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import ArrowUpRight from "@carbon/icons-react/es/ArrowUpRight";
 import Link from "next/link";
 import { Suspense } from "react";
-import { Nav, NavLinks } from "@/components/nav";
+import { LivePrice } from "@/components/live-price";
+import { Wordmark } from "@/components/brand";
+import { Nav, NavLinks, ThemeSwitch } from "@/components/nav";
+import "@fontsource-variable/ibm-plex-sans";
+import "@fontsource/ibm-plex-mono/latin-400.css";
+import "@fontsource/ibm-plex-mono/latin-500.css";
 import "./globals.css";
-
-const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
-const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
+import "./carbon.scss";
 
 const DESCRIPTION =
   "How exposed are public SOL treasury companies to SOL? mNAV, the SOL cover price of each company's net debt, sensitivity to SOL, dilution, and share-price scenarios, with the tests behind each number.";
@@ -23,25 +26,55 @@ const SOURCES = [
   { href: "https://defillama.com/chain/solana", label: "DefiLlama" },
 ];
 
+const DESIGN_CREDITS = [
+  { label: "IBM Carbon Design System", href: "https://carbondesignsystem.com/" },
+  { label: "IBM Plex", href: "https://www.ibm.com/plex/" },
+  { label: "D3", href: "https://d3js.org/" },
+  { label: "Base UI", href: "https://base-ui.com/" },
+  { label: "shadcn/ui", href: "https://ui.shadcn.com/" },
+  { label: "Tailwind CSS", href: "https://tailwindcss.com/" },
+];
+
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
+    <html lang="en" suppressHydrationWarning className="h-full antialiased">
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `try { if (localStorage.getItem("navrift-theme") === "light") document.documentElement.classList.add("light") } catch {}`,
+          }}
+        />
+      </head>
       <body className="flex min-h-full flex-col">
-        <header className="sticky top-0 z-30 border-b border-border bg-background/80 backdrop-blur">
-          <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center gap-x-6 gap-y-2 px-4 py-2.5">
-            <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight">
-              <span aria-hidden className="inline-block h-2.5 w-2.5 rounded-sm bg-sol" />
-              SOL Treasury Risk Tracker
+        <header className="sticky top-0 z-30 border-b bg-background">
+          <div className="shell flex h-14 items-center gap-4 lg:gap-8 xl:gap-12">
+            <Link href="/" className="flex shrink-0" aria-label="Navrift · SOL Treasury Risk Tracker">
+              <Wordmark />
             </Link>
-            {/* usePathname reads the URL: the fallback is the same nav without an active item */}
             <Suspense fallback={<NavLinks pathname={null} />}>
               <Nav />
             </Suspense>
+            <div className="ml-auto flex items-center gap-2 sm:gap-4">
+              <LivePrice />
+              <span className="hidden h-5 w-px bg-border sm:block" aria-hidden />
+              <ThemeSwitch />
+            </div>
           </div>
         </header>
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6">{children}</main>
-        <footer className="border-t border-border">
-          <div className="mx-auto w-full max-w-7xl space-y-1 px-4 py-4 text-xs text-muted-foreground">
+        <main className="shell flex-1 py-6">{children}</main>
+        <footer className="border-t">
+          <div className="shell py-5 text-xs leading-relaxed text-muted-foreground">
+            <nav aria-label="Open-source design" className="mb-4 flex flex-wrap items-baseline gap-x-5 gap-y-2 border-b pb-4 text-sm">
+              <span className="font-medium text-foreground max-sm:w-full">Open-source design</span>
+              {DESIGN_CREDITS.map(({ label, href }) => (
+                <a key={href} href={href} target="_blank" rel="noreferrer" className="hover:text-foreground hover:underline">
+                  {label}
+                </a>
+              ))}
+              <a href="/design-licenses.txt" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-sol hover:underline lg:ml-auto">
+                Licenses and notices <ArrowUpRight aria-hidden />
+              </a>
+            </nav>
             <p>
               Market, treasury and onchain data by{" "}
               {SOURCES.map((s, i) => (
@@ -55,11 +88,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
                   {i === 2 && " (Solana network activity)"}
                 </span>
               ))}
-              ; equity prices from Yahoo Finance; LST rates read from Solana stake pools.
+              . Equity prices come from Yahoo Finance and LST rates from Solana stake pools.
             </p>
-            <p>
-              Every figure is as of a US market close and uses only what was public by then. Scenario forecasts are conditional on a SOL path,
-              not predictions of SOL. Not financial advice.
+            <p className="mt-1">
+              Closing figures use information available at the US market close. Scenarios show how stocks could respond to a given SOL price path.
+              Not financial advice.
             </p>
           </div>
         </footer>

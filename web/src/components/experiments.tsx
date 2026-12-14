@@ -228,7 +228,7 @@ export function ExperimentTables({ experiments }: { experiments: Experiments }) 
           </p>
           <details className="mt-2">
             <summary className="cursor-pointer text-xs font-medium text-sol">All {sol.arms.length} feature sets</summary>
-            <div className="-mx-4 mt-2 overflow-x-auto sm:mx-0">
+            <div className="mt-2 overflow-x-auto">
               <SolTable arms={sol.arms} folds={sol.folds.length} selectionFolds={sol.selection_folds} />
             </div>
           </details>
@@ -245,7 +245,7 @@ export function ExperimentTables({ experiments }: { experiments: Experiments }) 
           </p>
           <details className="mt-2">
             <summary className="cursor-pointer text-xs font-medium text-sol">All {new Set(dat.arms.map((a) => a.arm)).size} models, every horizon</summary>
-            <div className="-mx-4 mt-2 overflow-x-auto sm:mx-0">
+            <div className="mt-2 overflow-x-auto">
               <DatTable arms={dat.arms} />
             </div>
           </details>
