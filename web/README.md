@@ -15,7 +15,7 @@ Select **Present** on Overview to show the current US close, compare company exp
 
 - The chart compares historic US closes to the current debt cover prices. Toggle the companies below the plot to change the reference lines. One month represents 21 trading sessions.
 - The simulator reads the published 20-session scenario grid, interpolating between endpoints in log space with `readGrid`. While the slider has focus, arrow keys change the SOL move. The simulator appears when the scenario date matches the close.
-- Use the quote in the header to see intraday SOL and DFDVx prices. These quotes are separate from the closing prices used in the analysis.
+- Select the quote in the header to see intraday SOL and DFDVx prices. These quotes are separate from the closing prices used in the analysis. The adjacent symbol links to the data provider and comes from the [CoinGecko brand kit](https://brand.coingecko.com/resources/brand-kit).
 - The dashboard opens in dark mode. Use the sun or moon control to save a theme in the browser.
 
 ## Design system

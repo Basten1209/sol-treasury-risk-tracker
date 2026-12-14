@@ -2,9 +2,34 @@
 
 import { Popover } from "@base-ui/react/popover";
 import ChevronDown from "@carbon/icons-react/es/ChevronDown";
+import Image from "next/image";
 import { useEffect, useState } from "react";
 import type { Live } from "@/app/api/live/route";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { pct, usd } from "@/lib/format";
+
+const SOURCE_URL = "https://www.coingecko.com/en/api";
+const CREDIT = "Powered by CoinGecko API";
+
+export function LivePrice() {
+  return (
+    <div className="flex items-center gap-1.5">
+      <Tooltip>
+        <TooltipTrigger
+          render={<a href={SOURCE_URL} target="_blank" rel="noreferrer" />}
+          delay={200}
+          className="inline-flex h-8 w-7 shrink-0 items-center justify-center"
+        >
+          <Image src="/coingecko.svg" alt={CREDIT} width={20} height={20} className="h-auto" unoptimized />
+        </TooltipTrigger>
+        <TooltipContent role="tooltip" side="bottom" sideOffset={8}>
+          {CREDIT}
+        </TooltipContent>
+      </Tooltip>
+      <QuoteDetails />
+    </div>
+  );
+}
 
 function Change({ v }: { v: number | null }) {
   if (v == null) return null;
@@ -12,7 +37,7 @@ function Change({ v }: { v: number | null }) {
 }
 
 /** Keep intraday trades separate from the US close used for the board. */
-export function LivePrice() {
+function QuoteDetails() {
   const [live, setLive] = useState<Live | null>(null);
   useEffect(() => {
     let alive = true;
@@ -33,8 +58,7 @@ export function LivePrice() {
   const updated = live?.sol?.last_updated_at ? new Date(live.sol.last_updated_at * 1000) : null;
   return (
     <Popover.Root>
-      <Popover.Trigger className="flex items-center gap-2 text-sm whitespace-nowrap tabular-nums" aria-label="Live quotes and 24-hour changes">
-        <span className={`size-1.5 rounded-full ${live?.sol ? "bg-low" : "bg-axis"}`} aria-hidden />
+      <Popover.Trigger className="flex h-8 items-center gap-2 text-sm whitespace-nowrap tabular-nums" aria-label="Live quotes and 24-hour changes">
         {live?.sol ? (
           <>
             <span className="hidden text-muted-foreground xl:inline">Live</span>
@@ -73,8 +97,13 @@ export function LivePrice() {
             ) : (
               <span className="text-muted-foreground">{live ? "Live prices unavailable" : "Loading…"}</span>
             )}
-            <div className="mt-3 border-t pt-3 text-xs text-muted-foreground">
-              CoinGecko {updated && `· ${updated.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}`}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs text-muted-foreground">
+              <a href={SOURCE_URL} target="_blank" rel="noreferrer" className="hover:text-foreground hover:underline">
+                {CREDIT}
+              </a>
+              {updated && (
+                <time dateTime={updated.toISOString()}>{updated.toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" })}</time>
+              )}
             </div>
           </Popover.Popup>
         </Popover.Positioner>

@@ -44,17 +44,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               <Nav />
             </Suspense>
             <div className="ml-auto flex items-center gap-1 sm:gap-4">
-              <div className="flex flex-col items-end xl:flex-row xl:items-center xl:gap-3">
-                <LivePrice />
-                <a
-                  href="https://www.coingecko.com/en/api"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-xs whitespace-nowrap text-muted-foreground hover:text-foreground hover:underline max-[360px]:text-[10px]"
-                >
-                  Powered by CoinGecko<span className="max-[390px]:hidden"> API</span>
-                </a>
-              </div>
+              <LivePrice />
               <span className="hidden h-5 w-px bg-border sm:block" aria-hidden />
               <ThemeSwitch />
             </div>
