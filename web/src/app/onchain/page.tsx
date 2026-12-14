@@ -43,28 +43,29 @@ export default async function OnchainPage() {
       </section>
 
       <div className="grid gap-6 min-[360px]:grid-cols-2 lg:grid-cols-4">
-        <Stat label="DFDVx last trade" value={lastX != null ? `$${lastX.toFixed(2)}` : "–"} hint={xstock.lastTs ? `${xstock.lastTs.slice(0, 16).replace("T", " ")} UTC` : undefined} />
+        <Stat label="DFDVx latest hourly close" value={lastX != null ? `$${lastX.toFixed(2)}` : "–"} hint={xstock.lastTs ? `Candle · ${xstock.lastTs.slice(0, 16).replace("T", " ")} UTC` : undefined} />
         <Stat label="DFDV Nasdaq close" value={lastEq?.[1] != null ? `$${lastEq[1].toFixed(2)}` : "–"} hint={lastEq?.[0]} />
         <Stat label="DFDVx vs last close" value={<span className={gap == null ? "" : gap < 0 ? "text-high" : "text-low"}>{pct(gap, 1)}</span>} hint="24/7 price vs the last Nasdaq close" />
         <Stat label="SOL/USDC 24h DEX volume" value={usdCompact(solMinuteVolume)} hint="Orca pool, 1-minute candles" />
       </div>
 
       <div className="grid gap-8 lg:grid-cols-2">
-        <Card title="DFDVx (Solana) vs DFDV (Nasdaq)" subtitle="Daily close of the largest DFDVx/SOL pool against the Nasdaq close (log scale)">
+        <Card title="DFDVx (Solana) vs DFDV (Nasdaq)" subtitle="Daily Orca pool close against the Nasdaq close (log scale)"
+          action={data.pool && <a className="text-sol hover:underline" href={`https://www.geckoterminal.com/solana/pools/${data.pool}`} target="_blank" rel="noreferrer">DFDVx/SOL pool ↗</a>}>
           <LineChart
             format="usd"
             log
             series={[
               { name: "DFDV on Nasdaq", color: "--foreground", points: xstock.equity },
-              { name: "DFDVx onchain", color: "--sol", points: xstock.daily, width: 1.5 },
+              { name: "DFDVx onchain", color: "--sol", points: xstock.daily, width: 1.5, maxGapMs: 86_400_000 },
             ]}
           />
         </Card>
-        <Card title="DFDVx, hourly (30 days)" subtitle="Gaps mark hours without trades. A single trade can move this thin market.">
-          <LineChart intraday format="usd" series={[{ name: "DFDVx hourly close", color: "--sol", points: xstock.hourly, width: 2, fillBelow: true }]} />
+        <Card title="DFDVx, hourly (30 days)" subtitle={`${xstock.hourly.length} hourly candles. Gaps indicate missing candles in this thin market.`}>
+          <LineChart intraday format="usd" series={[{ name: "DFDVx hourly close", color: "--sol", points: xstock.hourly, width: 2, maxGapMs: 3_600_000 }]} />
         </Card>
         <Card title="SOL/USDC, 1-minute (last 24 hours)" subtitle="Orca pool candles, the minute-level SOL price used instead of an always-on collector">
-          <LineChart intraday format="usd" series={[{ name: "SOL (DEX)", color: "--chart-2", points: solMinute, width: 2, fillBelow: true }]} />
+          <LineChart intraday format="usd" series={[{ name: "SOL (DEX)", color: "--chart-2", points: solMinute, width: 2, fillBelow: true, maxGapMs: 60_000 }]} />
         </Card>
         <Card title="Treasury liquid staking tokens" subtitle="SOL per token equals total_lamports ÷ pool_token_supply, read from each stake pool using Solana RPC.">
           <div className="overflow-x-auto">
@@ -102,9 +103,8 @@ export default async function OnchainPage() {
           </table>
           </div>
           <p className="mt-3 text-xs text-muted-foreground">
-            The rate rises as staking rewards accrue; its growth is the treasury&apos;s staking yield, shown once two epochs (about
-            four days) have been observed. CoinGecko&apos;s aggregated
-            dfdvSOL price has not updated since 2026-10-19 and DEX trading is too thin, so prices are not used for this.
+            The annualized rate uses the change in SOL per token over at least two epochs. Select a token to check its
+            stake pool account. Pool balances give a conversion rate even when DEX trades are sparse.
           </p>
         </Card>
       </div>
@@ -132,9 +132,8 @@ export default async function OnchainPage() {
           <p>
             <strong>In the SOL model.</strong> Activity momentum, stablecoin growth and TVL in SOL terms were added to LightGBM. In
             cross-validation its median pinball loss went from {loss("lgbm_0.5")} to {loss("lgbm_onchain_0.5")} (
-            {gain(cv["lgbm_0.5"], cv["lgbm_onchain_0.5"])}), but the random walk is still lower ({loss("rw_0.5")}), so SOL scenarios keep
-            using the random walk. In the <Link href="/methodology#experiments" className="underline">ablation</Link>, fee momentum and every
-            year-over-year form made the model worse, so the model now uses DEX momentum, stablecoin growth and TVL in SOL only.
+            {gain(cv["lgbm_0.5"], cv["lgbm_onchain_0.5"])}). The random walk scored {loss("rw_0.5")}. The dashboard shows
+            fixed SOL moves alongside a <Link href="/methodology#sol-benchmark" className="underline">one-year drift benchmark</Link>.
           </p>
           <p>
             <strong>In the Chronos-2 share-price forecast.</strong> Given the SOL path, adding activity as past covariates changed the

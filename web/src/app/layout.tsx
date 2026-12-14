@@ -36,7 +36,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       </head>
       <body className="flex min-h-full flex-col">
         <header className="sticky top-0 z-30 border-b bg-background">
-          <div className="shell flex h-14 items-center gap-1 sm:gap-4 lg:gap-8 xl:gap-12">
+          <div className="shell flex h-14 items-center gap-1 sm:gap-4 xl:gap-12">
             <Link href="/" className="flex shrink-0" aria-label={TITLE}>
               <Wordmark />
             </Link>
@@ -52,7 +52,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         </header>
         <main className="shell flex-1 py-6">{children}</main>
         <footer className="border-t">
-          <div className="shell flex items-center justify-between gap-4 py-2 text-xs text-muted-foreground">
+          <div className="shell flex flex-wrap items-center justify-between gap-x-4 py-2 text-xs text-muted-foreground">
             <p>
               Created by{" "}
               <a
@@ -64,6 +64,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
                 Seungjun Oh <ArrowUpRight size={14} aria-hidden />
               </a>
             </p>
+            <a href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer"
+              className="order-last w-full py-2 hover:underline md:hidden">Powered by CoinGecko API</a>
             <Link href="/disclaimer" className="py-3 hover:text-foreground hover:underline">
               Disclaimer
             </Link>

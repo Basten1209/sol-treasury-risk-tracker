@@ -1,17 +1,20 @@
 "use client";
 
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { ms, prepare, valueAt, type Pt, type P } from "@/lib/chart-series";
 import { formatValue, type ValueFormat } from "@/lib/format";
 
 // Time-series chart drawn as SVG with the page's CSS variables, so it follows the theme without
 // re-rendering. One y-axis only; values are read from the end labels, the axis and the hover readout.
 
-export type Pt = [string, number | null];
+export type { Pt } from "@/lib/chart-series";
 
 export type ChartSeries = {
   name: string;
   color: string; // a CSS variable such as "--sol", or any CSS color
   points: Pt[];
+  /** Interrupt the line when a scheduled observation is missing. */
+  maxGapMs?: number;
   step?: boolean;
   dashed?: boolean;
   width?: number;
@@ -49,9 +52,6 @@ type Props = {
 };
 
 const css = (c: string) => (c.startsWith("--") ? `var(${c})` : c);
-const ms = (t: string) => Date.parse(t.length === 10 ? `${t}T00:00:00Z` : t);
-const finite = (v: number | null | undefined): v is number => v != null && Number.isFinite(v);
-
 // ------------------------------------------------------------------ range tabs
 
 export type RangeKey = "3M" | "6M" | "1Y" | "All";
@@ -86,33 +86,6 @@ export function RangeProvider({ anchor, initial = "1Y", label, children }: { anc
 }
 
 // ------------------------------------------------------------------ geometry
-
-type P = { t: number; v: number };
-
-function prepare(points: Pt[], since: number | null, step: boolean | undefined): P[][] {
-  // contiguous runs of finite values; a step series keeps the value it had when the window opens
-  const runs: P[][] = [];
-  let run: P[] = [];
-  let carry: P | null = null;
-  for (const [ts, v] of points) {
-    const t = ms(ts);
-    if (!finite(v)) {
-      if (run.length) runs.push(run);
-      run = [];
-      carry = null;
-      continue;
-    }
-    if (since != null && t < since) {
-      carry = { t: since, v };
-      continue;
-    }
-    if (carry && step && !run.length) run.push(carry);
-    carry = null;
-    run.push({ t, v });
-  }
-  if (run.length) runs.push(run);
-  return runs;
-}
 
 export function niceTicks(lo: number, hi: number, count: number): number[] {
   const span = hi - lo || Math.abs(hi) || 1;
@@ -179,22 +152,6 @@ function dateLabel(t: number, intraday: boolean): string {
   return intraday ? `${day} ${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")} UTC` : day;
 }
 
-/** Value of a run-split series at time t: an exact point, or for a step series the last point before t. */
-function valueAt(runs: P[][], t: number, step: boolean | undefined): number | null {
-  for (const run of runs) {
-    if (t < run[0].t || (!step && t > run[run.length - 1].t)) continue;
-    let lo = 0;
-    let hi = run.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (run[mid].t <= t) lo = mid;
-      else hi = mid - 1;
-    }
-    if (run[lo].t === t || step) return run[lo].v;
-  }
-  return null;
-}
-
 // ------------------------------------------------------------------ component
 
 const M = { top: 10, bottom: 22, left: 6 };
@@ -232,7 +189,7 @@ export function LineChart({
   }, []);
 
   const model = useMemo(() => {
-    const S = series.map((s) => ({ ...s, runs: prepare(s.points, sinceMs, s.step) }));
+    const S = series.map((s) => ({ ...s, runs: prepare(s.points, sinceMs, s.step, s.maxGapMs) }));
     const B = bands.map((b) => ({ ...b, loRuns: prepare(b.lo, sinceMs, false), hiRuns: prepare(b.hi, sinceMs, false) }));
     const all: P[] = [...S.flatMap((s) => s.runs.flat()), ...B.flatMap((b) => [...b.loRuns.flat(), ...b.hiRuns.flat()])];
     if (!all.length) return null;
@@ -407,6 +364,9 @@ export function LineChart({
                   strokeDasharray={s.dashed ? "5 4" : undefined}
                 />
               ))}
+              {S.flatMap((s) => s.runs.filter((run) => run.length === 1).map(([p]) => (
+                <circle key={`point-${s.name}-${p.t}`} cx={x(p.t)} cy={y(p.v)} r={2} fill={css(s.color)} />
+              )))}
               {S[0] &&
                 markers
                   .filter((mk) => ms(mk.time) >= t0 && ms(mk.time) <= t1)

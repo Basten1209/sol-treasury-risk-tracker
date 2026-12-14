@@ -20,12 +20,12 @@ async function getLive(): Promise<Live> {
   cacheLife("live");
   const fetched_at = new Date().toISOString();
   const key = process.env.COINGECKO_API_KEY;
-  if (!key) return { sol: null, dfdvx: null, fetched_at, error: "COINGECKO_API_KEY is not set" };
+  if (!key) return { sol: null, dfdvx: null, fetched_at, error: "Live quotes are not configured" };
   const plan = PLANS[(process.env.COINGECKO_PLAN ?? "pro").toLowerCase() === "demo" ? "demo" : "pro"];
   try {
     const res = await fetch(
       `${plan.base}/simple/price?ids=solana,dfdv-xstock&vs_currencies=usd&include_24hr_change=true&include_last_updated_at=true`,
-      { headers: { [plan.header]: key, accept: "application/json" } },
+      { headers: { [plan.header]: key, accept: "application/json" }, signal: AbortSignal.timeout(8_000) },
     );
     if (!res.ok) return { sol: null, dfdvx: null, fetched_at, error: `CoinGecko HTTP ${res.status}` };
     const body = (await res.json()) as Record<string, { usd?: number; usd_24h_change?: number; last_updated_at?: number }>;
@@ -36,8 +36,8 @@ async function getLive(): Promise<Live> {
       dfdvx: x?.usd != null ? { usd: x.usd, change_24h: x.usd_24h_change ?? null } : null,
       fetched_at,
     };
-  } catch (e) {
-    return { sol: null, dfdvx: null, fetched_at, error: e instanceof Error ? e.message : "fetch failed" };
+  } catch {
+    return { sol: null, dfdvx: null, fetched_at, error: "Live quotes unavailable" };
   }
 }
 

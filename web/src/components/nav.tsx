@@ -28,7 +28,7 @@ export function NavLinks({ pathname }: { pathname: string | null }) {
       </Link>
     ));
   return (
-    <nav className="order-last flex h-full items-center gap-5 lg:order-none xl:gap-8" aria-label="Main">
+    <nav className="order-last flex h-full items-center gap-5 lg:order-none lg:gap-3 xl:gap-8" aria-label="Main">
       {pages("nav-link hidden lg:flex")}
       <Popover.Root open={open} onOpenChange={setOpen}>
         <Popover.Trigger className="nav-link" aria-current={company ? "true" : undefined}>

@@ -18,9 +18,10 @@ export function LivePrice() {
         <TooltipTrigger
           render={<a href={SOURCE_URL} target="_blank" rel="noreferrer" />}
           delay={200}
-          className="inline-flex h-8 w-7 shrink-0 items-center justify-center"
+          className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 px-1 text-xs text-muted-foreground hover:text-foreground"
         >
-          <Image src="/coingecko.svg" alt={CREDIT} width={20} height={20} className="h-auto" unoptimized />
+          <Image src="/coingecko.svg" alt="" width={20} height={20} className="h-auto" unoptimized />
+          <span className="whitespace-nowrap max-md:sr-only">{CREDIT}</span>
         </TooltipTrigger>
         <TooltipContent role="tooltip" side="bottom" sideOffset={8}>
           {CREDIT}

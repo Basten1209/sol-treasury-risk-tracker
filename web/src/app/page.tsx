@@ -12,13 +12,12 @@ import { Presenter } from "@/components/presenter";
 import { RiskMap } from "@/components/risk-map";
 import { SolCoverage, type CoverLine } from "@/components/sol-coverage";
 import { StressPreview } from "@/components/stress-preview";
+import { completeGrid } from "@/lib/brief";
 import { getOutlook, getOverview, type CompanyRow } from "@/lib/data";
 import { coverRisk, leadValuation } from "@/lib/evidence";
 import { chance, dateText, num, pct, rhoText, sol, usd, usdCompact } from "@/lib/format";
 import { readGrid } from "@/lib/outlook";
 import { ago, drawdownBands, outlookCompanies, outlookFit, riskMapCompanies, solHistory } from "@/lib/outlook-view";
-
-const HOLDERS_SHOWN = 10;
 
 // Vercel can serve crawlers from /index. Keep shared links on the public root.
 export async function generateMetadata(_props: PageProps<"/">, parent: ResolvingMetadata): Promise<Metadata> {
@@ -106,10 +105,10 @@ export default async function Home() {
     .sort((a, b) => Math.abs(a.price - (solClose ?? 0)) - Math.abs(b.price - (solClose ?? 0)));
   const scenarios = tickers.flatMap((t) => {
     const o = current?.companies[t];
-    if (!o || o.grid.length < 2 || o.grid[0].move > -0.4 || o.grid[o.grid.length - 1].move < 0.4) return [];
+    if (!o || !completeGrid(o.grid)) return [];
     return [{ ticker: t, close: o.close, grid: o.grid, coverPx: o.coverPx }];
   });
-  const stress = scenarios.length && solClose ? { sol: solClose, companies: scenarios } : null;
+  const stress = scenarios.length && scenarios.length === core.length && solClose ? { session, sol: solClose, companies: scenarios } : null;
   const summary = (
     <>
       {below.length > 0 && (
@@ -244,10 +243,10 @@ export default async function Home() {
 
       <Card
         title="All public SOL holders"
-        subtitle={`${holding.length} companies hold ${sol(totalHeld)} (${usdCompact(totalValue)}), from CoinGecko's public treasury list${holdersFetchedAt ? ` (${holdersFetchedAt.slice(0, 10)})` : ""}. Linked names are modeled above.`}
+        subtitle={`${holding.length} companies hold ${sol(totalHeld)} (${usdCompact(totalValue)}), from CoinGecko's public treasury list${holdersFetchedAt ? ` (${holdersFetchedAt.slice(0, 10)})` : ""}. Open a linked company to compare with filings, which may report a newer balance.`}
       >
         <ol className="grid gap-x-8 gap-y-1.5 text-sm md:grid-cols-2">
-          {holding.slice(0, HOLDERS_SHOWN).map((h) => {
+          {holding.map((h) => {
             const ticker = modeled.get(h.cg_symbol);
             const share = h.total_holdings / totalHeld;
             return (

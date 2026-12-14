@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { briefUrl } from "@/lib/brief";
 import { NoData } from "@/components/no-data";
 import { StressMatrix } from "@/components/stress-matrix";
 import { Card } from "@/components/kit";
@@ -21,7 +22,10 @@ export default async function StressPage() {
   return (
     <div className="space-y-6">
       <section className="space-y-2">
-        <h1>SOL stress test</h1>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1>SOL stress test</h1>
+          <Link href={briefUrl(data.origin, -20)} className="text-sm text-sol hover:underline">Create a stress brief ↗</Link>
+        </div>
         <p className="text-base leading-relaxed text-muted-foreground">
           SOL closed at <strong className="font-medium text-foreground">{usd(solOrigin)}</strong> on {dateText(data.origin)}.
           Compare seven paths over the next 20 trading sessions.

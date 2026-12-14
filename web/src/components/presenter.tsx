@@ -177,7 +177,7 @@ export function Presenter({ session, rows, history, covers, stress, sensitivity 
             <footer className="flex items-center justify-between gap-2 border-t py-3 text-sm text-muted-foreground">
               <div className="text-xs sm:text-sm">
                 <a href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer" className="hover:underline">
-                  CoinGecko
+                  Powered by CoinGecko API
                 </a>{" "}
                 <span className="hidden sm:inline">· SEC EDGAR · Yahoo Finance · SOL close {usd(history.at(-1)?.[1])}</span>
               </div>

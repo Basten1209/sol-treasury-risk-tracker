@@ -6,10 +6,12 @@ import ArrowUpRight from "@carbon/icons-react/es/ArrowUpRight";
 import { scaleLinear } from "d3-scale";
 import Link from "next/link";
 import { useState } from "react";
+import { briefUrl } from "@/lib/brief";
 import { money, pct, usd } from "@/lib/format";
 import { readGrid, type CompanyOutlook } from "@/lib/outlook";
 
 export type StressPreviewData = {
+  session: string;
   sol: number;
   companies: Pick<CompanyOutlook, "ticker" | "close" | "grid" | "coverPx">[];
 };
@@ -144,6 +146,11 @@ export function StressPreview({ data, large = false }: { data: StressPreviewData
         <span className={below.length ? "font-medium text-high" : "font-medium text-low"}>
           {below.length ? below.map((c) => c.ticker).join(", ") : "None"}
         </span>
+        {!large && (
+          <Link href={briefUrl(data.session, move)} prefetch={false} className="ml-auto flex items-center gap-1 text-sol hover:underline">
+            Share brief <ArrowUpRight aria-hidden />
+          </Link>
+        )}
       </div>
     </div>
   );

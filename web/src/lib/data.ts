@@ -661,6 +661,7 @@ export type ActivityEvidence = {
 };
 
 export type Onchain = {
+  pool: string | null;
   activity: Record<string, [string, number | null][]>;
   evidence: ActivityEvidence;
   xstock: { daily: [string, number | null][]; equity: [string, number | null][]; hourly: [string, number | null][]; lastTs: string | null };
@@ -739,6 +740,7 @@ export async function getOnchain(): Promise<Onchain | null> {
     ),
   ]);
   return {
+    pool: cfg?.pool ?? null,
     activity: Object.fromEntries(activity.map((a) => [a.metric, a.points])),
     evidence: {
       sol_cv: solCv[0]?.metrics ?? null,

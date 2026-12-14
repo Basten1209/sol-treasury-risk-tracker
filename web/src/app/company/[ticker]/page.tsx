@@ -539,7 +539,8 @@ export default async function CompanyPage({ params }: PageProps<"/company/[ticke
 
         {filings.length > 0 && (
           <Card
-            className="lg:col-span-2"
+            id="filings"
+            className="scroll-mt-20 lg:col-span-2"
             title="What the filings say"
             subtitle="Quarter ends from SEC XBRL (CryptoAsset* tags) and 10-Q text. A filing cost is used only when the same filing counts the SOL it covers; each value counts from the session after the filing date."
           >
