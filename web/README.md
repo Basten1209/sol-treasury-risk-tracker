@@ -26,7 +26,7 @@ The page uses [Carbon typography](https://carbondesignsystem.com/guidelines/typo
 - Use a shared baseline and column alignment for comparisons. The [D3 scales](https://d3js.org/d3-scale) map the SOL series to UTC dates and the stock returns to a fixed range centered on zero.
 - The slider, popovers and tabs use Base UI. Changes to the selected period or the SOL shock stay local to the view.
 
-The footer links to the design projects and their [licenses and notices](public/design-licenses.txt). After updating UI dependencies, run `node scripts/design-licenses.mjs` from `web/` to refresh the file from the installed packages. Include any new design packages in the script.
+The footer links to the creator and the [Disclaimer page](src/app/disclaimer/page.tsx). That page explains the limits of the analysis, lists the data sources and design projects, and links to their [design licenses and notices](public/design-licenses.txt). After updating UI dependencies, run `node scripts/design-licenses.mjs` from `web/` to refresh the file from the installed packages. Include any new design packages in the script.
 
 ## Components
 

@@ -176,7 +176,10 @@ export function Presenter({ session, rows, history, covers, stress, sensitivity 
             </div>
             <footer className="flex items-center justify-between gap-2 border-t py-3 text-sm text-muted-foreground">
               <div className="text-xs sm:text-sm">
-                CoinGecko <span className="hidden sm:inline">· SEC EDGAR · Yahoo Finance · SOL close {usd(history.at(-1)?.[1])}</span>
+                <a href="https://www.coingecko.com/en/api" target="_blank" rel="noreferrer" className="hover:underline">
+                  CoinGecko
+                </a>{" "}
+                <span className="hidden sm:inline">· SEC EDGAR · Yahoo Finance · SOL close {usd(history.at(-1)?.[1])}</span>
               </div>
               <div className="flex items-center gap-3">
                 <button className="icon-button disabled:opacity-30" aria-label="Previous slide" disabled={slide === 0} onClick={previous}>

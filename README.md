@@ -153,4 +153,4 @@ Data probes write to the gitignored `data/local/`:
 
 ## Attribution and disclaimer
 
-Market, treasury and onchain data are provided by [CoinGecko](https://www.coingecko.com/) and attributed on every dashboard page. Filings come from SEC EDGAR, equity prices from Yahoo Finance, Solana network activity from [DefiLlama](https://defillama.com/chain/solana). Nothing in this project is financial advice.
+Created by [Seungjun Oh](https://seungjun.site/). See the [Disclaimer](https://sol-treasury-risk-tracker.vercel.app/disclaimer) for the data sources, design credits and limits of the analysis. [CoinGecko](https://www.coingecko.com/en/api) provides market, treasury and onchain data. Nothing in this project is financial advice.
